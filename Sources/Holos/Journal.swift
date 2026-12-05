@@ -42,9 +42,17 @@ final class Journal {
     func save(_ entry: Entry, samples: [Float], in directory: URL) {
         queue.async {
             do {
+                // Голос і тексти — лише для власника: інші користувачі цього Mac не прочитають їх навіть
+                // у теці, відкритій для всіх. Теку, яку вибрав користувач, не чіпаємо — лише ту, що створюємо самі.
+                let manager = FileManager.default
                 let audio = directory.appendingPathComponent("audio", isDirectory: true)
-                try FileManager.default.createDirectory(at: audio, withIntermediateDirectories: true)
-                try Self.wav(samples).write(to: audio.appendingPathComponent(entry.id + ".wav"))
+                try manager.createDirectory(at: audio, withIntermediateDirectories: true, attributes: Self.ownerOnlyDirectory)
+                // І тека аудіо з давніших версій, де файли ще 644
+                try manager.setAttributes(Self.ownerOnlyDirectory, ofItemAtPath: audio.path)
+                let wav = audio.appendingPathComponent(entry.id + ".wav")
+                guard manager.createFile(atPath: wav.path, contents: Self.wav(samples), attributes: Self.ownerOnlyFile) else {
+                    throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: wav.path])
+                }
                 let encoder = JSONEncoder()
                 encoder.dateEncodingStrategy = .iso8601
                 encoder.outputFormatting = .sortedKeys
@@ -55,14 +63,46 @@ final class Journal {
                     try handle.seekToEnd()
                     try handle.write(contentsOf: line)
                     try handle.close()
-                } else {
-                    try line.write(to: file)
+                    try manager.setAttributes(Self.ownerOnlyFile, ofItemAtPath: file.path)
+                } else if !manager.createFile(atPath: file.path, contents: line, attributes: Self.ownerOnlyFile) {
+                    throw CocoaError(.fileWriteUnknown, userInfo: [NSFilePathErrorKey: file.path])
                 }
             } catch {
                 Log.app.error("Журнал диктувань: \(error.localizedDescription, privacy: .public)")
             }
         }
     }
+
+    /// Хмара, з якою синхронізується тека (iCloud, Dropbox…), — туди потрапить і журнал; nil — лише цей Mac.
+    /// iCloud (зокрема синхронізовані «Документи» й «Робочий стіл») macOS позначає сама,
+    /// решта хмар — теки в ~/Library/CloudStorage або старі теки на кшталт ~/Dropbox.
+    static func cloudService(for directory: URL) -> String? {
+        let manager = FileManager.default
+        let url = directory.standardizedFileURL.resolvingSymlinksInPath()
+        let home = manager.homeDirectoryForCurrentUser.resolvingSymlinksInPath().path
+        let path = url.path
+        let cloudStorage = home + "/Library/CloudStorage/"
+        if path.hasPrefix(cloudStorage) {
+            // Теки там звуться «Постачальник-обліковий запис»: Dropbox-Personal, GoogleDrive-…
+            let folder = path.dropFirst(cloudStorage.count).prefix { $0 != "/" }
+            let provider = String(folder.prefix { $0 != "-" })
+            return ["GoogleDrive": "Google Drive", "iCloudDrive": "iCloud"][provider] ?? (provider.isEmpty ? "хмарою" : provider)
+        }
+        for legacy in ["Dropbox", "Google Drive", "OneDrive", "Box", "pCloud Drive"] {
+            let root = home + "/" + legacy
+            if path == root || path.hasPrefix(root + "/") { return legacy }
+        }
+        // Теки журналу ще може не бути — для iCloud дивимося на найближчу наявну батьківську
+        var existing = url
+        while !manager.fileExists(atPath: existing.path), existing.pathComponents.count > 1 {
+            existing.deleteLastPathComponent()
+        }
+        return manager.isUbiquitousItem(at: existing) ? "iCloud" : nil
+    }
+
+    /// rwx------ і rw-------: лише власник
+    static let ownerOnlyDirectory: [FileAttributeKey: Any] = [.posixPermissions: 0o700]
+    static let ownerOnlyFile: [FileAttributeKey: Any] = [.posixPermissions: 0o600]
 
     /// Скільки диктувань записано в теці
     static func count(in directory: URL) -> Int {
