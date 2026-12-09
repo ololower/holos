@@ -25,9 +25,19 @@ final class OverlayModel: ObservableObject {
     /// щоб нове слово проявлялося, а те, що лишилося з попередньої чернетки, — ні
     @Published private(set) var liveWords: [LiveWord] = []
 
+    /// Ширина рядка тексту: не стрибає з кожною чернеткою, а плавно наздоганяє справжню —
+    /// так картка розширюється й текст прокручується без ривків
+    private(set) var liveWidth = Eased()
+
     func setLiveText(_ text: String, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
         let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
         liveWords = LiveWord.carryOver(liveWords, to: words, at: time)
+        let width = LiveTextCard.width(of: words.joined(separator: " "))
+        if words.isEmpty {
+            liveWidth = Eased()
+        } else {
+            liveWidth.move(to: width, at: time)
+        }
     }
 
     func push(rms: Float, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
@@ -88,15 +98,14 @@ struct OverlayView: View {
             let time = context.date.timeIntervalSinceReferenceDate
             VStack(spacing: 8) {
                 if showText {
-                    LiveTextCard(words: model.liveWords, phase: model.phase, time: time)
+                    LiveTextCard(model: model, time: time)
                         .transition(.asymmetric(
-                            insertion: .opacity.combined(with: .scale(scale: 0.92, anchor: .bottom)).combined(with: .offset(y: 8)),
-                            removal: .opacity.combined(with: .scale(scale: 0.96, anchor: .bottom))))
+                            insertion: .opacity.combined(with: .offset(y: 6)),
+                            removal: .opacity))
                 }
                 OverlayPill(model: model, time: time)
             }
-            .animation(.spring(response: 0.4, dampingFraction: 0.8), value: showText)
-            .animation(.spring(response: 0.28, dampingFraction: 0.86), value: model.liveWords.count)
+            .animation(.easeOut(duration: 0.45), value: showText)
         }
         .scaleEffect(hidden ? 0.6 : 1, anchor: .bottom)
         .opacity(hidden ? 0 : 1)
@@ -113,87 +122,99 @@ enum OverlayLayout {
     static let bottomInset: CGFloat = 22
 }
 
-/// Картка з текстом, що розпізнається, над пігулкою. Нове слово проявляється в кольорах пігулки
-/// й за секунду стає білим; видно три останні рядки, старші плавно зникають угорі.
+/// Значення, що плавно переходить до нового: щокадру рахується від моменту зміни, без анімацій SwiftUI
+struct Eased {
+    private var from: Double = 0
+    private var to: Double = 0
+    private var start: TimeInterval = 0
+    static let duration = 0.7
+
+    /// Куди рухається
+    var target: Double { to }
+
+    func value(at time: TimeInterval) -> Double {
+        let t = min(1, max(0, (time - start) / Self.duration))
+        let eased = 1 - pow(1 - t, 3) // швидкий початок, м'яке гальмування
+        return from + (to - from) * eased
+    }
+
+    /// Рух починається з того місця, де значення зараз, — нова чернетка посеред руху не дає ривка
+    mutating func move(to target: Double, at time: TimeInterval) {
+        from = value(at: time)
+        to = target
+        start = time
+    }
+}
+
+/// Рядок-субтитр над пігулкою: останні слова, старші плавно зникають ліворуч. Картка такої ж висоти
+/// й форми, як пігулка, розширюється й прокручується плавно (OverlayModel.liveWidth); нове слово
+/// виїжджає з-за правого краю й проявляється. Без кольорів і миготіння — щоб не відволікати.
 struct LiveTextCard: View {
-    let words: [LiveWord]
-    let phase: OverlayPhase
+    let model: OverlayModel
     let time: TimeInterval
 
-    @State private var textHeight: CGFloat = 0
+    private static let font = NSFont.systemFont(ofSize: 14, weight: .regular)
+    static let maxWidth: CGFloat = 460
+    private static let padding: CGFloat = 16
+    private static let fade: CGFloat = 40
+    private static let incomingFade: CGFloat = 18
+    private static var maxTextWidth: CGFloat { maxWidth - 2 * padding }
 
-    private static let font = NSFont.systemFont(ofSize: 15, weight: .medium)
-    private static let lineSpacing: CGFloat = 3
-    private static let lineHeight = ceil(font.ascender - font.descender + font.leading)
-    static let maxLines: CGFloat = 3
-    private static let maxTextHeight = lineHeight * maxLines + lineSpacing * (maxLines - 1)
-    static let maxWidth: CGFloat = 540
-    private static let fade: CGFloat = 16
+    /// Ширина тексту одним рядком
+    static func width(of text: String) -> Double {
+        ceil(NSAttributedString(string: text, attributes: [.font: font]).size().width) + 2
+    }
 
     var body: some View {
-        let overflowing = textHeight > Self.maxTextHeight + 1
+        let width = CGFloat(model.liveWidth.value(at: time))
+        let visible = min(width, Self.maxTextWidth)
+        let overflow = width - visible
+        // Слово, що ще виїжджає з-за правого краю, не обрізане різко, а проявляється
+        let incoming = max(0, CGFloat(model.liveWidth.target) - width)
         Text(attributed)
             .font(Font(Self.font))
-            .lineSpacing(Self.lineSpacing)
-            .multilineTextAlignment(.leading)
-            .fixedSize(horizontal: false, vertical: true)
-            .onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { textHeight = $0 }
-            .modifier(BottomCap(maxWidth: Self.maxWidth - 32, maxHeight: Self.maxTextHeight))
+            .lineLimit(1)
+            .fixedSize()
+            .offset(x: -overflow)
+            .frame(width: visible, alignment: .leading)
             .clipped()
             .mask(
-                LinearGradient(stops: [.init(color: .clear, location: 0),
-                                       .init(color: .black, location: overflowing ? Self.fade / Self.maxTextHeight : 0)],
-                               startPoint: .top, endPoint: .bottom)
+                HStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: min(Self.fade, overflow))
+                    Color.black
+                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                        .frame(width: min(Self.incomingFade, incoming))
+                }
             )
-            .padding(.horizontal, 16)
-            .padding(.vertical, 11)
+            .padding(.horizontal, Self.padding)
+            .frame(height: 36)
             .background(
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .fill(LinearGradient(colors: [Color(white: 0.16), Color(white: 0.07)], startPoint: .top, endPoint: .bottom))
+                Capsule().fill(LinearGradient(colors: [Color(white: 0.17), Color(white: 0.07)], startPoint: .top, endPoint: .bottom))
             )
-            .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).strokeBorder(Color.white.opacity(0.13), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.3), radius: 10, y: 4)
+            .overlay(Capsule().strokeBorder(Color.white.opacity(0.13), lineWidth: 0.5))
+            .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+    }
+
+    /// Поки текст уточнюється після запису — трохи тьмяніший; перехід плавний, як у пігулці
+    private func brightness(_ phase: OverlayPhase) -> Double {
+        phase == .transcribing ? 0.6 : 0.92
     }
 
     private var attributed: AttributedString {
-        let white = RGB(0.96, 0.96, 0.98)
+        let progress = min(1, max(0, (time - model.phaseChangedAt) / 0.5))
+        let blend = progress * progress * (3 - 2 * progress)
+        let base = brightness(model.previousPhase) + (brightness(model.phase) - brightness(model.previousPhase)) * blend
         var result = AttributedString()
-        for (index, word) in words.enumerated() {
-            let age = max(0, time - word.appearedAt)
-            let appear = smoothstep(age / 0.35)
-            let settle = smoothstep(age / 1.1)
-            var color = RGB.palette(Double(index) * 0.06 - time * 0.35).mix(white, settle)
-            var alpha = appear
-            switch phase {
-            case .transcribing:
-                // Та сама хвиля, що біжить смужками пігулки: текст уточнюється
-                let wave = 0.5 + 0.5 * sin(time * 6.5 - Double(index) * 0.45)
-                alpha *= 0.55 + 0.45 * wave
-                color = color.mix(RGB.palette(Double(index) * 0.06 - time * 0.45), 0.35 * wave)
-            case .done:
-                break
-            default:
-                alpha *= 0.96
-            }
+        for (index, word) in model.liveWords.enumerated() {
+            // Нове слово проявляється за пів секунди
+            let t = min(1, max(0, (time - word.appearedAt) / 0.5))
+            let appear = t * t * (3 - 2 * t)
             var piece = AttributedString(index == 0 ? word.text : " " + word.text)
-            piece.foregroundColor = color.color.opacity(alpha)
+            piece.foregroundColor = Color(white: 0.97).opacity(base * appear)
             result += piece
         }
-        if phase == .recording || phase == .handsFree {
-            // Крапка-курсор: пульсує, поки слухаємо
-            let pulse = 0.35 + 0.65 * (0.5 + 0.5 * sin(time * 5))
-            var caret = AttributedString(" \u{25CF}")
-            caret.foregroundColor = RGB.palette(-time * 0.35).color.opacity(pulse)
-            caret.font = Font(NSFont.systemFont(ofSize: 9, weight: .bold))
-            caret.baselineOffset = 2
-            result += caret
-        }
         return result
-    }
-
-    private func smoothstep(_ value: Double) -> Double {
-        let t = min(1, max(0, value))
-        return t * t * (3 - 2 * t)
     }
 }
 
@@ -345,39 +366,5 @@ struct RGB {
         let scaled = p * Double(stops.count)
         let index = Int(scaled) % stops.count
         return stops[index].mix(stops[(index + 1) % stops.count], scaled - floor(scaled))
-    }
-}
-
-/// Облягає текст, але не ширше й не вище за межу; вищий текст притиснутий донизу — видно останні рядки.
-/// (frame(maxWidth:) розтягнув би коротку фразу на всю ширину)
-private struct BottomCap: ViewModifier {
-    let maxWidth: CGFloat
-    let maxHeight: CGFloat
-
-    func body(content: Content) -> some View {
-        CapLayout(maxWidth: maxWidth, maxHeight: maxHeight) { content }
-    }
-
-    private struct CapLayout: Layout {
-        let maxWidth: CGFloat
-        let maxHeight: CGFloat
-
-        func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-            guard let child = subviews.first else { return .zero }
-            let size = child.sizeThatFits(childProposal(proposal))
-            return CGSize(width: min(size.width, maxWidth), height: min(size.height, maxHeight))
-        }
-
-        func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-            guard let child = subviews.first else { return }
-            let childProposal = childProposal(proposal)
-            let size = child.sizeThatFits(childProposal)
-            child.place(at: CGPoint(x: bounds.minX, y: bounds.maxY - size.height), anchor: .topLeading,
-                        proposal: ProposedViewSize(width: size.width, height: size.height))
-        }
-
-        private func childProposal(_ proposal: ProposedViewSize) -> ProposedViewSize {
-            ProposedViewSize(width: min(proposal.width ?? maxWidth, maxWidth), height: nil)
-        }
     }
 }

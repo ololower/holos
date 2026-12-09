@@ -252,10 +252,12 @@ enum SelfTest {
         let short = "Привіт, це перевірка"
         let long = "Напиши там ще на сторінці коротку інструкцію і також зроби, щоб дизайн був в якомусь мінімалістичному стилі тієї адмінки, але типу гарний. Крім того, я би хотів ще додати до плати три інформаційних світлодіоди. Підкажи, як мені саме їх підключити"
         let texts: [(String, [OverlayPhase], [(String, TimeInterval)], TimeInterval)] = [
-            ("Текст — перші слова", [.recording], [("Привіт,", 0), (short, 0.9)], 1.0),
+            ("Текст — перші слова", [.recording], [("Привіт,", 0), (short, 0.9)], 1.15),
             ("Текст — усталився", [.recording], [(short, 0)], 3),
             ("Текст — довгий", [.recording, .handsFree], [(String(long.dropLast(30)), 0), (long, 2.6)], 2.8),
+            ("Текст — довгий +0,7 с", [.recording, .handsFree], [(String(long.dropLast(30)), 0), (long, 2.6)], 3.4),
             ("Текст — розпізнавання", [.recording, .transcribing], [(long, 0)], 3.3),
+            ("Текст — розпізнавання, коротко", [.recording, .transcribing], [(short, 0)], 3.3),
             ("Текст — готово", [.transcribing, .done], [(long, 0), (long.replacingOccurrences(of: "типу гарний", with: "типу гарно"), 3)], 3.2),
         ]
         let textRows = texts.map { label, phases, drafts, time -> (String, OverlayModel, TimeInterval) in
@@ -276,7 +278,7 @@ enum SelfTest {
                 HStack(alignment: .bottom, spacing: 16) {
                     Text(textRows[i].0).frame(width: 190, alignment: .leading)
                     VStack(spacing: 8) {
-                        LiveTextCard(words: textRows[i].1.liveWords, phase: textRows[i].1.phase, time: textRows[i].2)
+                        LiveTextCard(model: textRows[i].1, time: textRows[i].2)
                         OverlayPill(model: textRows[i].1, time: textRows[i].2)
                     }
                     .frame(width: LiveTextCard.maxWidth)
