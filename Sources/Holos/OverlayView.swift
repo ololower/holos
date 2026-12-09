@@ -35,41 +35,49 @@ final class OverlayModel: ObservableObject {
     }
     /// Слова, яких у новій чернетці вже немає: тануть на своєму місці, поки там проявляється нове
     private(set) var fadingWords: [FadingWord] = []
-    /// Ширина рядка: плавно наздоганяє справжню, від неї залежить прокрутка
-    private(set) var liveWidth = Eased()
+    /// Висота тексту: плавно наздоганяє справжню — капсула росте вгору без ривків
+    private(set) var liveHeight = Eased()
 
+    /// Слова переносяться по рядках завширшки з капсулу. Слово, що лишилося на своєму рядку, плавно
+    /// доїжджає на нове місце; що перейшло на інший рядок — тане там і проявляється тут, а не летить навскіс
     func setLiveText(_ text: String, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
         let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
         guard !words.isEmpty else {
             liveWords = []
             fadingWords = []
-            liveWidth = Eased()
+            liveHeight = Eased()
             return
         }
         let matches = LiveWord.matches(liveWords.map(\.text), words)
         let space = LiveTextCard.width(of: " ")
+        let lineWidth = Double(LiveTextCard.textWidth)
         var kept = Set<Int>()
         var result: [LiveWord] = []
         var x = 0.0
+        var line = 0
         for (j, word) in words.enumerated() {
             let width = LiveTextCard.width(of: word)
-            if let i = matches[j] {
+            if x > 0 && x + width > lineWidth {
+                line += 1
+                x = 0
+            }
+            if let i = matches[j], liveWords[i].line == line {
                 var position = liveWords[i].position
                 position.move(to: x, at: time)
-                result.append(LiveWord(text: word, appearedAt: liveWords[i].appearedAt, position: position))
+                result.append(LiveWord(text: word, appearedAt: liveWords[i].appearedAt, position: position, line: line))
                 kept.insert(i)
             } else {
-                result.append(LiveWord(text: word, appearedAt: time, position: Eased(x)))
+                result.append(LiveWord(text: word, appearedAt: time, position: Eased(x), line: line))
             }
             x += width + space
         }
         fadingWords = fadingWords.filter { time - $0.removedAt < FadingWord.duration }
             + liveWords.indices.filter { !kept.contains($0) }.map {
-                FadingWord(text: liveWords[$0].text, x: liveWords[$0].position.value(at: time),
+                FadingWord(text: liveWords[$0].text, x: liveWords[$0].position.value(at: time), line: liveWords[$0].line,
                            opacity: liveWords[$0].opacity(at: time), removedAt: time)
             }
         liveWords = result
-        liveWidth.move(to: x - space, at: time)
+        liveHeight.move(to: Double(line + 1) * Double(LiveTextCard.lineHeight), at: time)
     }
 
     func push(rms: Float, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
@@ -90,6 +98,8 @@ struct LiveWord {
     let appearedAt: TimeInterval
     /// Лівий край слова в рядку
     var position: Eased
+    /// Номер рядка, з нуля згори
+    let line: Int
 
     static let appearDuration = 0.4
     static let appearDelay = 0.1
@@ -132,6 +142,7 @@ struct LiveWord {
 struct FadingWord {
     let text: String
     let x: Double
+    let line: Int
     let opacity: Double
     let removedAt: TimeInterval
 
@@ -172,7 +183,7 @@ struct OverlayView: View {
 
 enum OverlayLayout {
     /// Вікно з запасом під картку з текстом і тіні; мишу воно не перехоплює
-    static let panelSize = CGSize(width: 640, height: 220)
+    static let panelSize = CGSize(width: 640, height: 280)
     /// Від низу вікна до пігулки — як було, коли вікно мало лише пігулку
     static let bottomInset: CGFloat = 22
 }
@@ -207,24 +218,26 @@ struct Eased {
 }
 
 /// Капсула режиму тексту: ліворуч індикатор пігулки (точка запису, коло розпізнавання, галочка),
-/// праворуч рядок того, що вже почуто. Однієї ширини від початку до кінця. Нове слово проявляється
-/// на своєму місці, змінене — тане й проявляється нове, слова після нього плавно переїжджають;
-/// заповнений рядок плавно прокручується, старші слова згасають ліворуч. Під час розпізнавання
-/// по контуру повільно біжить градієнт пігулки. Без миготіння — щоб не відволікати.
+/// праворуч усе, що вже почуто, з перенесенням рядків. Ширина стала, а висота плавно росте вгору
+/// з кожним новим рядком, до `maxLines`; далі старші рядки плавно піднімаються й згасають угорі.
+/// Індикатор лишається на останньому рядку — там, де була пігулка. Нове слово проявляється на своєму
+/// місці, змінене — тане й проявляється нове. Під час розпізнавання контуром біжить градієнт пігулки.
 struct LiveTextCard: View {
     let model: OverlayModel
     let time: TimeInterval
 
     private static let font = NSFont.systemFont(ofSize: 14, weight: .regular)
     static let maxWidth: CGFloat = 460
-    private static let height: CGFloat = 38
+    static let lineHeight: CGFloat = ceil(font.ascender - font.descender + font.leading) + 4
+    static let maxLines: CGFloat = 8
+    /// Один рядок — та сама висота, що в капсули з одним рядком
+    private static let vertical: CGFloat = (38 - lineHeight) / 2
     private static let leading: CGFloat = 14
     private static let trailing: CGFloat = 18
     private static let indicatorSize: CGFloat = 14
     private static let gap: CGFloat = 10
-    private static let fade: CGFloat = 40
-    private static let incomingFade: CGFloat = 18
-    private static var textWidth: CGFloat { maxWidth - leading - indicatorSize - gap - trailing }
+    private static let fade: CGFloat = 28
+    static var textWidth: CGFloat { maxWidth - leading - indicatorSize - gap - trailing }
 
     /// Ширина тексту одним рядком
     static func width(of text: String) -> Double {
@@ -232,38 +245,41 @@ struct LiveTextCard: View {
     }
 
     var body: some View {
-        let width = CGFloat(model.liveWidth.value(at: time))
-        let scroll = max(0, width - Self.textWidth)
-        // Слово, що ще виїжджає з-за правого краю, не обрізане різко, а проявляється
-        let incoming = max(0, min(CGFloat(model.liveWidth.target), max(width, Self.textWidth)) - width)
-        HStack(spacing: Self.gap) {
+        let content = max(Self.lineHeight, CGFloat(model.liveHeight.value(at: time)))
+        let maxHeight = Self.lineHeight * Self.maxLines
+        let visible = min(content, maxHeight)
+        let scroll = content - visible
+        // Новий рядок, поки капсула до нього доростає, проявляється знизу, а не обрізаний навпіл
+        let incoming = max(0, CGFloat(model.liveHeight.target) - content)
+        HStack(alignment: .bottom, spacing: Self.gap) {
             Canvas { context, _ in
                 OverlayPill.drawIndicators(model: model, time: time,
-                                           center: CGPoint(x: Self.indicatorSize / 2, y: 10), in: context)
+                                           center: CGPoint(x: Self.indicatorSize / 2, y: Self.lineHeight / 2), in: context)
             }
-            .frame(width: Self.indicatorSize, height: 20)
+            .frame(width: Self.indicatorSize, height: Self.lineHeight)
             Canvas { context, size in draw(context, size: size, scroll: scroll) }
-                .frame(width: Self.textWidth, height: 20)
+                .frame(width: Self.textWidth, height: visible)
                 .mask(
-                    HStack(spacing: 0) {
-                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: min(Self.fade, scroll))
+                    VStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                            .frame(height: min(Self.fade, scroll))
                         Color.black
-                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                            .frame(width: min(Self.incomingFade, incoming))
+                        LinearGradient(colors: [.black, .clear], startPoint: .top, endPoint: .bottom)
+                            .frame(height: min(Self.lineHeight * 0.6, incoming))
                     }
                 )
         }
         .padding(.leading, Self.leading)
         .padding(.trailing, Self.trailing)
-        .frame(height: Self.height)
+        .padding(.vertical, Self.vertical)
         .background(
-            Capsule().fill(LinearGradient(colors: [Color(white: 0.17), Color(white: 0.07)], startPoint: .top, endPoint: .bottom))
+            RoundedRectangle(cornerRadius: 19, style: .continuous)
+                .fill(LinearGradient(colors: [Color(white: 0.17), Color(white: 0.07)], startPoint: .top, endPoint: .bottom))
         )
-        .overlay(Capsule().strokeBorder(Color.white.opacity(0.13), lineWidth: 0.5))
+        .overlay(RoundedRectangle(cornerRadius: 19, style: .continuous).strokeBorder(Color.white.opacity(0.13), lineWidth: 0.5))
         .overlay(
             // Розпізнавання: градієнт пігулки повільно обходить контур
-            Capsule().strokeBorder(
+            RoundedRectangle(cornerRadius: 19, style: .continuous).strokeBorder(
                 AngularGradient(colors: [RGB.palette(0).color, RGB.palette(1.0 / 3).color, RGB.palette(2.0 / 3).color, RGB.palette(0).color],
                                 center: .center, angle: .degrees(time * 120)),
                 lineWidth: 1)
@@ -282,21 +298,21 @@ struct LiveTextCard: View {
     private func draw(_ context: GraphicsContext, size: CGSize, scroll: CGFloat) {
         // Поки текст уточнюється після запису — трохи тьмяніший
         let base = phaseValue { $0 == .transcribing ? 0.6 : 0.92 }
-        let y = size.height / 2
-        func word(_ text: String, x: CGFloat, opacity: Double, white: Double = 0.97) {
-            guard opacity > 0.005, x < size.width, x > -size.width else { return }
+        func word(_ text: String, x: CGFloat, line: Int, opacity: Double, white: Double = 0.97) {
+            let y = (CGFloat(line) + 0.5) * Self.lineHeight - scroll
+            guard opacity > 0.005, y > -Self.lineHeight, y < size.height + Self.lineHeight else { return }
             let label = Text(text).font(Font(Self.font)).foregroundColor(Color(white: white).opacity(opacity))
             context.draw(label, at: CGPoint(x: x, y: y), anchor: .leading)
         }
         // Поки нічого не почуто — тьмяна підказка; зникає, коли проявляється перше слово
         let shown = model.liveWords.first?.opacity(at: time) ?? 0
         let listening = phaseValue { $0 == .recording || $0 == .handsFree ? 1 : 0 }
-        word("Слухаю…", x: 0, opacity: 0.4 * listening * (1 - shown), white: 0.8)
+        word("Слухаю…", x: 0, line: 0, opacity: 0.4 * listening * (1 - shown), white: 0.8)
         for fading in model.fadingWords {
-            word(fading.text, x: CGFloat(fading.x) - scroll, opacity: base * fading.opacity(at: time))
+            word(fading.text, x: CGFloat(fading.x), line: fading.line, opacity: base * fading.opacity(at: time))
         }
         for live in model.liveWords {
-            word(live.text, x: CGFloat(live.position.value(at: time)) - scroll, opacity: base * live.opacity(at: time))
+            word(live.text, x: CGFloat(live.position.value(at: time)), line: live.line, opacity: base * live.opacity(at: time))
         }
     }
 }
