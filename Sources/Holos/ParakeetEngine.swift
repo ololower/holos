@@ -160,6 +160,47 @@ final class ParakeetEngine: SpeechEngine {
         }
     }
 
+    // MARK: - Текст під час запису
+
+    /// Тексти готових вікон чернетки поточного запису: межа вікна (див. segments) залежить лише від звуку
+    /// до неї, тож коли запис виріс далі, текст вікна вже не зміниться
+    private var previewCache: [Range<Int>: String] = [:]
+
+    /// Перед кожним новим записом
+    func resetPreview() {
+        previewCache = [:]
+    }
+
+    /// Чернетка для показу під час запису: тим самим декодуванням, але готові вікна береться з кешу,
+    /// тож щоразу розпізнається лише останнє (≤ 15 с). Без повторного розпізнавання латиниці: фраза
+    /// без свого письма просто не показується. Вставляється не чернетка, а transcribe з усього запису
+    /// `cancelled` перевіряється на кожному кадрі: запис завершився — чернетка вже не потрібна й не має
+    /// затримувати фінальне розпізнавання в тій самій черзі
+    func preview(_ samples: [Float], language: String, cancelled: @escaping () -> Bool = { false }) -> String {
+        guard preprocessor != nil, !samples.isEmpty else { return "" }
+        let bias = LanguageBias(language: language, tuning: tuning)
+        do {
+            let parts = Self.segments(samples)
+            var texts: [String] = []
+            for (index, segment) in parts.enumerated() {
+                let range = segment.startIndex..<segment.endIndex
+                let finished = index < parts.count - 1
+                if finished, let cached = previewCache[range] {
+                    texts.append(cached)
+                    continue
+                }
+                let text = try decode(segment, bias: bias, cancelled: cancelled)
+                if cancelled() { return "" }
+                if finished { previewCache[range] = text }
+                texts.append(text)
+            }
+            let text = texts.joined(separator: " ")
+            return needsLatinFallback(text, language: language) ? "" : Transcriber.clean(text)
+        } catch {
+            return ""
+        }
+    }
+
     private func recognize(_ samples: [Float], bias: LanguageBias?) throws -> String {
         try Self.segments(samples).map { try decode($0, bias: bias) }.joined(separator: " ")
     }
@@ -211,7 +252,7 @@ final class ParakeetEngine: SpeechEngine {
 
     // MARK: - Розпізнавання одного вікна
 
-    private func decode(_ segment: ArraySlice<Float>, bias: LanguageBias?) throws -> String {
+    private func decode(_ segment: ArraySlice<Float>, bias: LanguageBias?, cancelled: () -> Bool = { false }) throws -> String {
         guard let preprocessor, let encoder, let decoder, let joint else { return "" }
 
         // Мел-спектрограма й енкодер: вікно завжди 15 с, справжня довжина — окремо
@@ -244,7 +285,7 @@ final class ParakeetEngine: SpeechEngine {
         var lastEmission = -1
         var emissionsHere = 0
 
-        while time < frameCount {
+        while time < frameCount && !cancelled() {
             for channel in 0..<channels {
                 stepPointer[channel * stepStride] = framePointer[channel * channelStride + time * timeStride]
             }

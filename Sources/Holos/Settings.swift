@@ -120,6 +120,11 @@ final class Settings: ObservableObject {
         didSet { defaults.set(noFallback, forKey: "experimentalNoFallback") }
     }
 
+    /// Parakeet: показувати над пігулкою текст, поки триває запис (експериментально)
+    @Published var livePreview: Bool {
+        didSet { defaults.set(livePreview, forKey: "experimentalLivePreview") }
+    }
+
     var transcriberOptions: Transcriber.Options {
         Transcriber.Options(noFallback: noFallback)
     }
@@ -220,6 +225,7 @@ final class Settings: ObservableObject {
         handsFree = defaults.object(forKey: "handsFree") as? Bool ?? true
         warmUpModel = defaults.bool(forKey: "experimentalWarmUp")
         noFallback = defaults.bool(forKey: "experimentalNoFallback")
+        livePreview = defaults.bool(forKey: "experimentalLivePreview")
         // Налаштування, які прибрано
         for key in ["keepMicrophoneWarm", "experimentalFastLongPhrases", "correctionServer", "correctionModel",
                     "correctionEnabled", "correctionEndpoint"] {

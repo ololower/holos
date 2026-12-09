@@ -52,6 +52,19 @@ if let i = CommandLine.arguments.firstIndex(of: "--transcribe-batch"), i + 1 < C
                         tuning: tuning))
 }
 
+// Текст під час запису на готовому файлі (Parakeet): Holos --preview-simulation <аудіофайл>
+//       [--model <тека>] [--language <код>] [--step <секунди>]
+if let i = CommandLine.arguments.firstIndex(of: "--preview-simulation"), i + 1 < CommandLine.arguments.count {
+    func option(_ name: String) -> String? {
+        guard let j = CommandLine.arguments.firstIndex(of: name), j + 1 < CommandLine.arguments.count else { return nil }
+        return CommandLine.arguments[j + 1]
+    }
+    exit(SelfTest.previewSimulation(file: CommandLine.arguments[i + 1],
+                                    modelPath: option("--model") ?? Settings.defaultParakeetModelPath,
+                                    language: option("--language") ?? DictationLanguage.defaultCode,
+                                    step: option("--step").flatMap(Double.init) ?? 0.5))
+}
+
 // Заміни й пробіли навколо тексту без розпізнавання:
 // Holos --postprocess <текст> [--rules "що > на що"…] [--before <символ>] [--after <символ>]
 // Без --rules — заміни з налаштувань.

@@ -63,6 +63,41 @@ enum SelfTest {
         return 0
     }
 
+    /// Текст під час запису на готовому файлі: чернетка щоразу, коли «записано» ще `step` с, як у застосунку.
+    /// Друкує час кожної чернетки й наприкінці — фінальний текст з усього запису
+    static func previewSimulation(file: String, modelPath: String, language: String, step: Double) -> Int32 {
+        guard let samples = samples(from: file), !samples.isEmpty else {
+            print("Не вдалося прочитати \(file)")
+            return 1
+        }
+        let engine = ParakeetEngine()
+        do {
+            try engine.load(path: modelPath)
+        } catch {
+            print(error.localizedDescription)
+            return 1
+        }
+        engine.warmUp()
+        engine.resetPreview()
+        let stepSamples = Int(step * AudioRecorder.sampleRate)
+        var times: [Double] = []
+        for end in stride(from: stepSamples, through: samples.count, by: stepSamples) {
+            let start = Date()
+            let text = engine.preview(Array(samples[..<end]), language: language)
+            let seconds = Date().timeIntervalSince(start)
+            times.append(seconds)
+            print(String(format: "%6.1f с  %4.0f мс  %@", Double(end) / AudioRecorder.sampleRate, seconds * 1000, text))
+        }
+        let start = Date()
+        let final = engine.transcribe(samples, prompt: "", language: language, options: Transcriber.Options())
+        let finalSeconds = Date().timeIntervalSince(start)
+        let sorted = times.sorted()
+        print(String(format: "Чернеток: %d, середня %.0f мс, найдовша %.0f мс", times.count,
+                     times.reduce(0, +) / Double(max(times.count, 1)) * 1000, (sorted.last ?? 0) * 1000))
+        print(String(format: "Фінал за %.0f мс: %@", finalSeconds * 1000, final))
+        return 0
+    }
+
     static func run(file: String, engineKind: SpeechEngineKind = .whisper, modelPath: String, prompt: String, language: String,
                     options: Transcriber.Options = Transcriber.Options(), warmUp: Bool = false) -> Int32 {
         let audioFile: AVAudioFile
@@ -213,11 +248,38 @@ enum SelfTest {
             if let rms { model.push(rms: rms, at: 0) }
             return (label, model, time)
         }
+        // Текст під час диктування: (підпис, фази, чернетки з моментом появи, момент кадру)
+        let short = "Привіт, це перевірка"
+        let long = "Напиши там ще на сторінці коротку інструкцію і також зроби, щоб дизайн був в якомусь мінімалістичному стилі тієї адмінки, але типу гарний. Крім того, я би хотів ще додати до плати три інформаційних світлодіоди. Підкажи, як мені саме їх підключити"
+        let texts: [(String, [OverlayPhase], [(String, TimeInterval)], TimeInterval)] = [
+            ("Текст — перші слова", [.recording], [("Привіт,", 0), (short, 0.9)], 1.0),
+            ("Текст — усталився", [.recording], [(short, 0)], 3),
+            ("Текст — довгий", [.recording, .handsFree], [(String(long.dropLast(30)), 0), (long, 2.6)], 2.8),
+            ("Текст — розпізнавання", [.recording, .transcribing], [(long, 0)], 3.3),
+            ("Текст — готово", [.transcribing, .done], [(long, 0), (long.replacingOccurrences(of: "типу гарний", with: "типу гарно"), 3)], 3.2),
+        ]
+        let textRows = texts.map { label, phases, drafts, time -> (String, OverlayModel, TimeInterval) in
+            let model = OverlayModel()
+            phases.forEach { model.set($0, at: -10) }
+            model.push(rms: 0.06, at: time)
+            drafts.forEach { model.setLiveText($0.0, at: $0.1) }
+            return (label, model, time)
+        }
         let sheet = VStack(alignment: .leading, spacing: 14) {
             ForEach(rows.indices, id: \.self) { i in
                 HStack(spacing: 16) {
                     Text(rows[i].0).frame(width: 190, alignment: .leading)
                     OverlayPill(model: rows[i].1, time: rows[i].2)
+                }
+            }
+            ForEach(textRows.indices, id: \.self) { i in
+                HStack(alignment: .bottom, spacing: 16) {
+                    Text(textRows[i].0).frame(width: 190, alignment: .leading)
+                    VStack(spacing: 8) {
+                        LiveTextCard(words: textRows[i].1.liveWords, phase: textRows[i].1.phase, time: textRows[i].2)
+                        OverlayPill(model: textRows[i].1, time: textRows[i].2)
+                    }
+                    .frame(width: LiveTextCard.maxWidth)
                 }
             }
         }

@@ -376,6 +376,16 @@ struct RecognitionPane: View {
                 Text("Швидкість")
             }
 
+            if isParakeet {
+                Section {
+                    DescribedToggle(title: "Текст під час диктування",
+                                    description: "Над пігулкою видно слова, які Parakeet уже почув. Вставляється все одно текст, розпізнаний з усього запису, тож точність та сама.",
+                                    isOn: $settings.livePreview)
+                } header: {
+                    Text("Експериментально")
+                }
+            }
+
             Section {
                 DescribedToggle(title: "Зберігати диктування на цьому Mac",
                                 description: "Holos записує на диск аудіо й текст кожного диктування — до і після замін, щоб знайти, які слова розпізнаються не так.",

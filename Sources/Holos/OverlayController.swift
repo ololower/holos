@@ -1,7 +1,7 @@
 import AppKit
 import SwiftUI
 
-/// Плаваюча пігулка внизу екрана. Не активується й не перехоплює фокус і мишу —
+/// Плаваюча пігулка внизу екрана (над нею — текст під час диктування, якщо ввімкнено). Не активується й не перехоплює фокус і мишу —
 /// інакше ⌘V потрапив би не в те вікно.
 final class OverlayController {
     let model = OverlayModel()
@@ -9,7 +9,7 @@ final class OverlayController {
     private var pendingHide: DispatchWorkItem?
 
     init() {
-        panel = NSPanel(contentRect: NSRect(x: 0, y: 0, width: 240, height: 80),
+        panel = NSPanel(contentRect: NSRect(origin: .zero, size: OverlayLayout.panelSize),
                         styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: true)
         panel.isOpaque = false
         panel.backgroundColor = .clear
