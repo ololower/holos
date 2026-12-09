@@ -25,6 +25,14 @@ final class OverlayModel: ObservableObject {
     /// переїжджає, коли слова перед ним змінилися, і момент появи: нове проявляється, а те,
     /// що лишилося з попередньої чернетки, стоїть спокійно
     @Published private(set) var liveWords: [LiveWord] = []
+    /// Запис з текстом: замість пігулки — одна капсула з індикатором ліворуч і текстом
+    @Published private(set) var liveMode = false
+
+    /// Перед показом нового запису: текст попереднього стирається одразу, без анімації зникнення
+    func beginRecording(liveMode: Bool) {
+        setLiveText("")
+        self.liveMode = liveMode
+    }
     /// Слова, яких у новій чернетці вже немає: тануть на своєму місці, поки там проявляється нове
     private(set) var fadingWords: [FadingWord] = []
     /// Ширина рядка: плавно наздоганяє справжню, від неї залежить прокрутка
@@ -139,29 +147,24 @@ func smoothstep(_ value: Double) -> Double {
     return t * t * (3 - 2 * t)
 }
 
-/// Пігулка, що анімується в часі, і над нею — текст під час диктування
+/// Пігулка, що анімується в часі; у режимі тексту — капсула з текстом
 struct OverlayView: View {
     @ObservedObject var model: OverlayModel
 
     var body: some View {
         let hidden = model.phase == .hidden
-        let showText = !model.liveWords.isEmpty && model.phase != .failed
+        let live = model.liveMode
         TimelineView(.animation(minimumInterval: nil, paused: hidden)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
-            VStack(spacing: 8) {
-                if showText {
-                    LiveTextCard(model: model, time: time)
-                        .transition(.asymmetric(
-                            insertion: .opacity.combined(with: .offset(y: 6)),
-                            removal: .opacity))
-                }
+            if live {
+                LiveTextCard(model: model, time: time)
+            } else {
                 OverlayPill(model: model, time: time)
             }
-            .animation(.easeOut(duration: 0.45), value: showText)
         }
-        .scaleEffect(hidden ? 0.6 : 1, anchor: .bottom)
+        .scaleEffect(hidden ? (live ? 0.9 : 0.6) : 1, anchor: .bottom)
         .opacity(hidden ? 0 : 1)
-        .animation(.spring(response: 0.32, dampingFraction: 0.72), value: hidden)
+        .animation(live ? .spring(response: 0.38, dampingFraction: 0.86) : .spring(response: 0.32, dampingFraction: 0.72), value: hidden)
         .padding(.bottom, OverlayLayout.bottomInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
@@ -203,19 +206,25 @@ struct Eased {
     }
 }
 
-/// Рядок-субтитр над пігулкою: капсула однієї ширини від першого слова, останні слова праворуч,
-/// старші плавно зникають ліворуч. Нове слово проявляється на своєму місці, змінене — перетікає
-/// з попереднього, а слова після нього плавно переїжджають. Без кольорів і миготіння — щоб не відволікати.
+/// Капсула режиму тексту: ліворуч індикатор пігулки (точка запису, коло розпізнавання, галочка),
+/// праворуч рядок того, що вже почуто. Однієї ширини від початку до кінця. Нове слово проявляється
+/// на своєму місці, змінене — тане й проявляється нове, слова після нього плавно переїжджають;
+/// заповнений рядок плавно прокручується, старші слова згасають ліворуч. Під час розпізнавання
+/// по контуру повільно біжить градієнт пігулки. Без миготіння — щоб не відволікати.
 struct LiveTextCard: View {
     let model: OverlayModel
     let time: TimeInterval
 
     private static let font = NSFont.systemFont(ofSize: 14, weight: .regular)
     static let maxWidth: CGFloat = 460
-    private static let padding: CGFloat = 16
+    private static let height: CGFloat = 38
+    private static let leading: CGFloat = 14
+    private static let trailing: CGFloat = 18
+    private static let indicatorSize: CGFloat = 14
+    private static let gap: CGFloat = 10
     private static let fade: CGFloat = 40
     private static let incomingFade: CGFloat = 18
-    private static var textWidth: CGFloat { maxWidth - 2 * padding }
+    private static var textWidth: CGFloat { maxWidth - leading - indicatorSize - gap - trailing }
 
     /// Ширина тексту одним рядком
     static func width(of text: String) -> Double {
@@ -227,45 +236,67 @@ struct LiveTextCard: View {
         let scroll = max(0, width - Self.textWidth)
         // Слово, що ще виїжджає з-за правого краю, не обрізане різко, а проявляється
         let incoming = max(0, min(CGFloat(model.liveWidth.target), max(width, Self.textWidth)) - width)
-        Canvas { context, size in draw(context, size: size, scroll: scroll) }
-            .frame(width: Self.textWidth, height: 20)
-            .mask(
-                HStack(spacing: 0) {
-                    LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: min(Self.fade, scroll))
-                    Color.black
-                    LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: min(Self.incomingFade, incoming))
-                }
-            )
-            .padding(.horizontal, Self.padding)
-            .frame(height: 36)
-            .background(
-                Capsule().fill(LinearGradient(colors: [Color(white: 0.17), Color(white: 0.07)], startPoint: .top, endPoint: .bottom))
-            )
-            .overlay(Capsule().strokeBorder(Color.white.opacity(0.13), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+        HStack(spacing: Self.gap) {
+            Canvas { context, _ in
+                OverlayPill.drawIndicators(model: model, time: time,
+                                           center: CGPoint(x: Self.indicatorSize / 2, y: 10), in: context)
+            }
+            .frame(width: Self.indicatorSize, height: 20)
+            Canvas { context, size in draw(context, size: size, scroll: scroll) }
+                .frame(width: Self.textWidth, height: 20)
+                .mask(
+                    HStack(spacing: 0) {
+                        LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: min(Self.fade, scroll))
+                        Color.black
+                        LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
+                            .frame(width: min(Self.incomingFade, incoming))
+                    }
+                )
+        }
+        .padding(.leading, Self.leading)
+        .padding(.trailing, Self.trailing)
+        .frame(height: Self.height)
+        .background(
+            Capsule().fill(LinearGradient(colors: [Color(white: 0.17), Color(white: 0.07)], startPoint: .top, endPoint: .bottom))
+        )
+        .overlay(Capsule().strokeBorder(Color.white.opacity(0.13), lineWidth: 0.5))
+        .overlay(
+            // Розпізнавання: градієнт пігулки повільно обходить контур
+            Capsule().strokeBorder(
+                AngularGradient(colors: [RGB.palette(0).color, RGB.palette(1.0 / 3).color, RGB.palette(2.0 / 3).color, RGB.palette(0).color],
+                                center: .center, angle: .degrees(time * 120)),
+                lineWidth: 1)
+            .opacity(0.75 * phaseValue { $0 == .transcribing ? 1 : 0 })
+        )
+        .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
     }
 
-    /// Поки текст уточнюється після запису — трохи тьмяніший; перехід плавний, як у пігулці
-    private func brightness(_ phase: OverlayPhase) -> Double {
-        phase == .transcribing ? 0.6 : 0.92
+    /// Значення, що плавно переходить між попередньою й поточною фазою, як анімація пігулки
+    private func phaseValue(_ value: (OverlayPhase) -> Double) -> Double {
+        let blend = smoothstep((time - model.phaseChangedAt) / 0.5)
+        let from = value(model.previousPhase), to = value(model.phase)
+        return from + (to - from) * blend
     }
 
     private func draw(_ context: GraphicsContext, size: CGSize, scroll: CGFloat) {
-        let blend = smoothstep((time - model.phaseChangedAt) / 0.5)
-        let base = brightness(model.previousPhase) + (brightness(model.phase) - brightness(model.previousPhase)) * blend
+        // Поки текст уточнюється після запису — трохи тьмяніший
+        let base = phaseValue { $0 == .transcribing ? 0.6 : 0.92 }
         let y = size.height / 2
-        func word(_ text: String, x: CGFloat, opacity: Double) {
+        func word(_ text: String, x: CGFloat, opacity: Double, white: Double = 0.97) {
             guard opacity > 0.005, x < size.width, x > -size.width else { return }
-            let label = Text(text).font(Font(Self.font)).foregroundColor(Color(white: 0.97).opacity(base * opacity))
+            let label = Text(text).font(Font(Self.font)).foregroundColor(Color(white: white).opacity(opacity))
             context.draw(label, at: CGPoint(x: x, y: y), anchor: .leading)
         }
+        // Поки нічого не почуто — тьмяна підказка; зникає, коли проявляється перше слово
+        let shown = model.liveWords.first?.opacity(at: time) ?? 0
+        let listening = phaseValue { $0 == .recording || $0 == .handsFree ? 1 : 0 }
+        word("Слухаю…", x: 0, opacity: 0.4 * listening * (1 - shown), white: 0.8)
         for fading in model.fadingWords {
-            word(fading.text, x: CGFloat(fading.x) - scroll, opacity: fading.opacity(at: time))
+            word(fading.text, x: CGFloat(fading.x) - scroll, opacity: base * fading.opacity(at: time))
         }
         for live in model.liveWords {
-            word(live.text, x: CGFloat(live.position.value(at: time)) - scroll, opacity: live.opacity(at: time))
+            word(live.text, x: CGFloat(live.position.value(at: time)) - scroll, opacity: base * live.opacity(at: time))
         }
     }
 }
@@ -308,11 +339,7 @@ struct OverlayPill: View {
         let from = model.previousPhase
         let to = model.phase
 
-        for (phase, alpha) in [(from, 1 - blend), (to, blend)] where alpha > 0.01 {
-            var layer = context
-            layer.opacity = alpha
-            drawIndicator(phase, level: level, in: layer)
-        }
+        Self.drawIndicators(model: model, time: time, center: CGPoint(x: Self.indicatorSize / 2, y: Self.height / 2), in: context)
 
         let midY = Self.height / 2
         let minHeight = Self.barWidth
@@ -354,8 +381,19 @@ struct OverlayPill: View {
         }
     }
 
-    private func drawIndicator(_ phase: OverlayPhase, level: Double, in context: GraphicsContext) {
-        let center = CGPoint(x: Self.indicatorSize / 2, y: Self.height / 2)
+    /// Індикатор фази з плавним переходом від попередньої — і в пігулці, і в капсулі режиму тексту
+    static func drawIndicators(model: OverlayModel, time: TimeInterval, center: CGPoint, in context: GraphicsContext) {
+        let progress = min(1, max(0, (time - model.phaseChangedAt) / morphDuration))
+        let blend = progress * progress * (3 - 2 * progress)
+        let level = model.level(at: time)
+        for (phase, alpha) in [(model.previousPhase, 1 - blend), (model.phase, blend)] where alpha > 0.01 {
+            var layer = context
+            layer.opacity = alpha
+            drawIndicator(phase, level: level, time: time, center: center, in: layer)
+        }
+    }
+
+    private static func drawIndicator(_ phase: OverlayPhase, level: Double, time: TimeInterval, center: CGPoint, in context: GraphicsContext) {
         switch phase {
         case .hidden:
             break

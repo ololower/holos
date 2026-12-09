@@ -230,9 +230,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recorder.start(deviceUID: settings.microphoneUID, gains: settings.microphoneGains)
         recordingStartedAt = Date()
         phase = .recording
+        startPreview()
         overlay.show(.recording)
         playSound("Tink")
-        startPreview()
         maxDurationTimer = Timer.scheduledTimer(withTimeInterval: maximumDuration, repeats: false) { [weak self] _ in
             self?.hotkey.reset()
             self?.finishRecording()
@@ -269,8 +269,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Log.dictation.error("Запис не вдався: \(message, privacy: .public)")
         lastError = message
         phase = .idle
+        // У капсулі режиму тексту видно й причину, а не лише хрестик
+        if overlay.model.liveMode { overlay.model.setLiveText(message) }
         overlay.show(.failed)
-        overlay.hide(after: 1.5)
+        overlay.hide(after: overlay.model.liveMode ? 2.2 : 1.5)
         NSSound.beep()
     }
 
@@ -358,8 +360,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Лише Parakeet: whisper розпізнає надто повільно, щоб повторювати це двічі на секунду.
     /// Вставляється не чернетка, а розпізнане з усього запису, як і без цього режиму
     private func startPreview() {
-        overlay.model.setLiveText("")
         previewActive = settings.livePreview && settings.engine == .parakeet
+        overlay.model.beginRecording(liveMode: previewActive)
         guard previewActive else { return }
         previewCancel.reset()
         let language = settings.language
