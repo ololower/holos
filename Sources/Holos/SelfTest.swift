@@ -258,6 +258,7 @@ enum SelfTest {
             ("Текст — довгий +0,7 с", [.recording, .handsFree], [(String(long.dropLast(30)), 0), (long, 2.6)], 3.4),
             ("Текст — розпізнавання", [.recording, .transcribing], [(long, 0)], 3.3),
             ("Текст — розпізнавання, коротко", [.recording, .transcribing], [(short, 0)], 3.3),
+            ("Текст — заміна слова, мить", [.recording], [("Привіт, це перевірка нового режиму", 0), ("Привіт, це перевірка мого режиму тексту", 2)], 2.2),
             ("Текст — готово", [.transcribing, .done], [(long, 0), (long.replacingOccurrences(of: "типу гарний", with: "типу гарно"), 3)], 3.2),
         ]
         let textRows = texts.map { label, phases, drafts, time -> (String, OverlayModel, TimeInterval) in

@@ -21,23 +21,47 @@ final class OverlayModel: ObservableObject {
         phase = newPhase
     }
 
-    /// Текст під час диктування (Settings.livePreview): слова з моментом, коли кожне з'явилося,
-    /// щоб нове слово проявлялося, а те, що лишилося з попередньої чернетки, — ні
+    /// Текст під час диктування (Settings.livePreview). Кожне слово має своє місце в рядку, яке плавно
+    /// переїжджає, коли слова перед ним змінилися, і момент появи: нове проявляється, а те,
+    /// що лишилося з попередньої чернетки, стоїть спокійно
     @Published private(set) var liveWords: [LiveWord] = []
-
-    /// Ширина рядка тексту: не стрибає з кожною чернеткою, а плавно наздоганяє справжню —
-    /// так картка розширюється й текст прокручується без ривків
+    /// Слова, яких у новій чернетці вже немає: тануть на своєму місці, поки там проявляється нове
+    private(set) var fadingWords: [FadingWord] = []
+    /// Ширина рядка: плавно наздоганяє справжню, від неї залежить прокрутка
     private(set) var liveWidth = Eased()
 
     func setLiveText(_ text: String, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
         let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
-        liveWords = LiveWord.carryOver(liveWords, to: words, at: time)
-        let width = LiveTextCard.width(of: words.joined(separator: " "))
-        if words.isEmpty {
+        guard !words.isEmpty else {
+            liveWords = []
+            fadingWords = []
             liveWidth = Eased()
-        } else {
-            liveWidth.move(to: width, at: time)
+            return
         }
+        let matches = LiveWord.matches(liveWords.map(\.text), words)
+        let space = LiveTextCard.width(of: " ")
+        var kept = Set<Int>()
+        var result: [LiveWord] = []
+        var x = 0.0
+        for (j, word) in words.enumerated() {
+            let width = LiveTextCard.width(of: word)
+            if let i = matches[j] {
+                var position = liveWords[i].position
+                position.move(to: x, at: time)
+                result.append(LiveWord(text: word, appearedAt: liveWords[i].appearedAt, position: position))
+                kept.insert(i)
+            } else {
+                result.append(LiveWord(text: word, appearedAt: time, position: Eased(x)))
+            }
+            x += width + space
+        }
+        fadingWords = fadingWords.filter { time - $0.removedAt < FadingWord.duration }
+            + liveWords.indices.filter { !kept.contains($0) }.map {
+                FadingWord(text: liveWords[$0].text, x: liveWords[$0].position.value(at: time),
+                           opacity: liveWords[$0].opacity(at: time), removedAt: time)
+            }
+        liveWords = result
+        liveWidth.move(to: x - space, at: time)
     }
 
     func push(rms: Float, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
@@ -53,38 +77,66 @@ final class OverlayModel: ObservableObject {
     }
 }
 
-struct LiveWord: Equatable {
+struct LiveWord {
     let text: String
     let appearedAt: TimeInterval
+    /// Лівий край слова в рядку
+    var position: Eased
 
-    /// Слова нової чернетки, які є й у попередній (найдовша спільна підпослідовність), зберігають свій
-    /// момент появи: дописане в кінці чи виправлене посередині проявляється, решта стоїть спокійно.
-    /// Розділові знаки й регістр не враховуються — «слово» → «Слово,» не мерехтить
-    static func carryOver(_ old: [LiveWord], to words: [String], at time: TimeInterval) -> [LiveWord] {
+    static let appearDuration = 0.4
+    static let appearDelay = 0.1
+
+    func opacity(at time: TimeInterval) -> Double {
+        // Невелика затримка: слово, що зникає на цьому місці, встигає майже розтанути
+        smoothstep((time - appearedAt - Self.appearDelay) / Self.appearDuration)
+    }
+
+    /// Для кожного слова нової чернетки — номер того самого слова в попередній (найдовша спільна
+    /// підпослідовність) або nil, якщо слово нове. Розділові знаки й регістр не враховуються —
+    /// «слово» → «Слово,» не мерехтить
+    static func matches(_ old: [String], _ new: [String]) -> [Int?] {
         func key(_ word: String) -> String { word.lowercased().trimmingCharacters(in: .punctuationCharacters) }
-        let a = old.map { key($0.text) }, b = words.map(key)
-        guard !a.isEmpty, !b.isEmpty else { return words.map { LiveWord(text: $0, appearedAt: time) } }
+        let a = old.map(key), b = new.map(key)
+        var result = [Int?](repeating: nil, count: b.count)
+        guard !a.isEmpty, !b.isEmpty else { return result }
         var table = [[Int]](repeating: [Int](repeating: 0, count: b.count + 1), count: a.count + 1)
         for i in stride(from: a.count - 1, through: 0, by: -1) {
             for j in stride(from: b.count - 1, through: 0, by: -1) {
                 table[i][j] = a[i] == b[j] ? table[i + 1][j + 1] + 1 : max(table[i + 1][j], table[i][j + 1])
             }
         }
-        var result: [LiveWord] = []
         var i = 0, j = 0
-        while j < b.count {
-            if i < a.count && a[i] == b[j] {
-                result.append(LiveWord(text: words[j], appearedAt: old[i].appearedAt))
+        while i < a.count && j < b.count {
+            if a[i] == b[j] {
+                result[j] = i
                 i += 1; j += 1
-            } else if i < a.count && table[i + 1][j] >= table[i][j + 1] {
+            } else if table[i + 1][j] >= table[i][j + 1] {
                 i += 1
             } else {
-                result.append(LiveWord(text: words[j], appearedAt: time))
                 j += 1
             }
         }
         return result
     }
+}
+
+/// Слово, яке зникло з чернетки
+struct FadingWord {
+    let text: String
+    let x: Double
+    let opacity: Double
+    let removedAt: TimeInterval
+
+    static let duration = 0.25
+
+    func opacity(at time: TimeInterval) -> Double {
+        opacity * (1 - smoothstep((time - removedAt) / Self.duration))
+    }
+}
+
+func smoothstep(_ value: Double) -> Double {
+    let t = min(1, max(0, value))
+    return t * t * (3 - 2 * t)
 }
 
 /// Пігулка, що анімується в часі, і над нею — текст під час диктування
@@ -129,6 +181,11 @@ struct Eased {
     private var start: TimeInterval = 0
     static let duration = 0.7
 
+    init(_ value: Double = 0) {
+        from = value
+        to = value
+    }
+
     /// Куди рухається
     var target: Double { to }
 
@@ -146,9 +203,9 @@ struct Eased {
     }
 }
 
-/// Рядок-субтитр над пігулкою: останні слова, старші плавно зникають ліворуч. Картка такої ж висоти
-/// й форми, як пігулка, розширюється й прокручується плавно (OverlayModel.liveWidth); нове слово
-/// виїжджає з-за правого краю й проявляється. Без кольорів і миготіння — щоб не відволікати.
+/// Рядок-субтитр над пігулкою: капсула однієї ширини від першого слова, останні слова праворуч,
+/// старші плавно зникають ліворуч. Нове слово проявляється на своєму місці, змінене — перетікає
+/// з попереднього, а слова після нього плавно переїжджають. Без кольорів і миготіння — щоб не відволікати.
 struct LiveTextCard: View {
     let model: OverlayModel
     let time: TimeInterval
@@ -158,30 +215,24 @@ struct LiveTextCard: View {
     private static let padding: CGFloat = 16
     private static let fade: CGFloat = 40
     private static let incomingFade: CGFloat = 18
-    private static var maxTextWidth: CGFloat { maxWidth - 2 * padding }
+    private static var textWidth: CGFloat { maxWidth - 2 * padding }
 
     /// Ширина тексту одним рядком
     static func width(of text: String) -> Double {
-        ceil(NSAttributedString(string: text, attributes: [.font: font]).size().width) + 2
+        NSAttributedString(string: text, attributes: [.font: font]).size().width
     }
 
     var body: some View {
         let width = CGFloat(model.liveWidth.value(at: time))
-        let visible = min(width, Self.maxTextWidth)
-        let overflow = width - visible
+        let scroll = max(0, width - Self.textWidth)
         // Слово, що ще виїжджає з-за правого краю, не обрізане різко, а проявляється
-        let incoming = max(0, CGFloat(model.liveWidth.target) - width)
-        Text(attributed)
-            .font(Font(Self.font))
-            .lineLimit(1)
-            .fixedSize()
-            .offset(x: -overflow)
-            .frame(width: visible, alignment: .leading)
-            .clipped()
+        let incoming = max(0, min(CGFloat(model.liveWidth.target), max(width, Self.textWidth)) - width)
+        Canvas { context, size in draw(context, size: size, scroll: scroll) }
+            .frame(width: Self.textWidth, height: 20)
             .mask(
                 HStack(spacing: 0) {
                     LinearGradient(colors: [.clear, .black], startPoint: .leading, endPoint: .trailing)
-                        .frame(width: min(Self.fade, overflow))
+                        .frame(width: min(Self.fade, scroll))
                     Color.black
                     LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing)
                         .frame(width: min(Self.incomingFade, incoming))
@@ -201,20 +252,21 @@ struct LiveTextCard: View {
         phase == .transcribing ? 0.6 : 0.92
     }
 
-    private var attributed: AttributedString {
-        let progress = min(1, max(0, (time - model.phaseChangedAt) / 0.5))
-        let blend = progress * progress * (3 - 2 * progress)
+    private func draw(_ context: GraphicsContext, size: CGSize, scroll: CGFloat) {
+        let blend = smoothstep((time - model.phaseChangedAt) / 0.5)
         let base = brightness(model.previousPhase) + (brightness(model.phase) - brightness(model.previousPhase)) * blend
-        var result = AttributedString()
-        for (index, word) in model.liveWords.enumerated() {
-            // Нове слово проявляється за пів секунди
-            let t = min(1, max(0, (time - word.appearedAt) / 0.5))
-            let appear = t * t * (3 - 2 * t)
-            var piece = AttributedString(index == 0 ? word.text : " " + word.text)
-            piece.foregroundColor = Color(white: 0.97).opacity(base * appear)
-            result += piece
+        let y = size.height / 2
+        func word(_ text: String, x: CGFloat, opacity: Double) {
+            guard opacity > 0.005, x < size.width, x > -size.width else { return }
+            let label = Text(text).font(Font(Self.font)).foregroundColor(Color(white: 0.97).opacity(base * opacity))
+            context.draw(label, at: CGPoint(x: x, y: y), anchor: .leading)
         }
-        return result
+        for fading in model.fadingWords {
+            word(fading.text, x: CGFloat(fading.x) - scroll, opacity: fading.opacity(at: time))
+        }
+        for live in model.liveWords {
+            word(live.text, x: CGFloat(live.position.value(at: time)) - scroll, opacity: live.opacity(at: time))
+        }
     }
 }
 
