@@ -32,6 +32,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var permissionTimer: Timer?
     private var maxDurationTimer: Timer?
+    /// Текст під час диктування (Settings.livePreview): чернетка раз на `previewInterval`, поки йде запис
+    private var previewTimer: Timer?
+    private var previewInFlight = false
+    /// Поточний запис показує текст — тоді й готовий текст видно в картці
+    private var previewActive = false
+    /// Чернетку, що вже не потрібна, рушій перериває на наступному кадрі (див. LivePreviewEngine)
+    private let previewCancel = PreviewCancellation()
+    private let previewInterval = 0.5
 
     private var terminationSignal: DispatchSourceSignal?
 
@@ -232,6 +240,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recorder.start(deviceUID: settings.microphoneUID, gains: settings.microphoneGains)
         recordingStartedAt = Date()
         phase = .recording
+        startPreview()
         overlay.show(.recording)
         playSound("Tink")
         maxDurationTimer = Timer.scheduledTimer(withTimeInterval: maximumDuration, repeats: false) { [weak self] _ in
@@ -250,6 +259,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func cancelRecording() {
         guard phase == .recording else { return }
         maxDurationTimer?.invalidate()
+        stopPreview()
         recorder.stop { _ in }
         phase = .idle
         overlay.hide()
@@ -259,6 +269,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func recordingFailed(_ message: String) {
         guard phase == .recording else { return }
         maxDurationTimer?.invalidate()
+        stopPreview()
         hotkey.reset()
         recorder.stop { _ in }
         showFailure(message)
@@ -268,14 +279,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Log.dictation.error("Запис не вдався: \(message, privacy: .public)")
         lastError = message
         phase = .idle
+        // У капсулі режиму тексту видно й причину, а не лише хрестик
+        if overlay.model.liveMode { overlay.model.setLiveText(message) }
         overlay.show(.failed)
-        overlay.hide(after: 1.5)
+        overlay.hide(after: overlay.model.liveMode ? 2.2 : 1.5)
         NSSound.beep()
     }
 
     private func finishRecording() {
         guard phase == .recording else { return }
         maxDurationTimer?.invalidate()
+        stopPreview()
         let duration = Date().timeIntervalSince(recordingStartedAt)
         // Поки дописується хвіст і сесія віддає семпли, нового запису не починаємо
         phase = .transcribing
@@ -345,8 +359,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         remember(text)
         TextInserter.insert(text)
         saveJournal(inserted: text)
+        // Картка показує вставлений текст: виправлені фінальним розпізнаванням слова проявляються ще раз
+        if previewActive { overlay.model.setLiveText(text) }
         overlay.show(.done)
-        overlay.hide(after: 0.7)
+        overlay.hide(after: previewActive ? 1.1 : 0.7)
+    }
+
+    // MARK: - Текст під час диктування
+
+    /// Parakeet і TinyASR: whisper розпізнає надто повільно, щоб повторювати це двічі на секунду.
+    /// Вставляється не чернетка, а розпізнане з усього запису, як і без цього режиму
+    private func startPreview() {
+        let previewEngine = settings.livePreview ? engine as? LivePreviewEngine : nil
+        previewActive = previewEngine != nil
+        overlay.model.beginRecording(liveMode: previewActive)
+        guard let previewEngine else { return }
+        previewCancel.reset()
+        let language = settings.language
+        let replacements = settings.replacements
+        let prompt = settings.prompt
+        work.async { previewEngine.resetPreview() }
+        previewTimer = Timer.scheduledTimer(withTimeInterval: previewInterval, repeats: true) { [weak self] _ in
+            self?.updatePreview(previewEngine, prompt: prompt, language: language, replacements: replacements)
+        }
+    }
+
+    private func updatePreview(_ engine: LivePreviewEngine, prompt: String, language: String, replacements: Replacements) {
+        guard phase == .recording, !previewInFlight else { return }
+        let samples = recorder.snapshot()
+        guard samples.count >= Int(AudioRecorder.sampleRate * 0.4) else { return }
+        previewInFlight = true
+        let cancel = previewCancel
+        let generation = cancel.generation
+        work.async { [weak self] in
+            let started = Date()
+            let raw = engine.preview(samples, prompt: prompt, language: language) { cancel.isCancelled(generation) }
+            let text = replacements.apply(to: raw)
+            let seconds = Date().timeIntervalSince(started)
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.previewInFlight = false
+                guard self.phase == .recording, !cancel.isCancelled(generation) else { return }
+                Log.dictation.debug("Чернетка \(Double(samples.count) / AudioRecorder.sampleRate, format: .fixed(precision: 1)) с за \(Int(seconds * 1000)) мс")
+                if !text.isEmpty { self.overlay.model.setLiveText(text) }
+            }
+        }
+    }
+
+    private func stopPreview() {
+        previewTimer?.invalidate()
+        previewTimer = nil
+        previewCancel.cancel()
     }
 
     private func saveJournal(inserted: String) {
@@ -606,5 +669,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func openSettings() {
         settingsWindow.show()
+    }
+}
+
+/// Покоління чернеток: головний потік скасовує, черга розпізнавання перевіряє на кожному кадрі
+final class PreviewCancellation: @unchecked Sendable {
+    private let lock = NSLock()
+    private var current = 0
+    private var cancelled = false
+
+    var generation: Int { lock.withLock { current } }
+
+    /// Новий запис — нове покоління
+    func reset() {
+        lock.withLock {
+            current += 1
+            cancelled = false
+        }
+    }
+
+    func cancel() {
+        lock.withLock { cancelled = true }
+    }
+
+    func isCancelled(_ generation: Int) -> Bool {
+        lock.withLock { cancelled || generation != current }
     }
 }

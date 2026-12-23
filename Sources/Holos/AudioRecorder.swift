@@ -129,6 +129,11 @@ final class AudioRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegat
         }
     }
 
+    /// Копія вже записаного, поки запис триває (для тексту під час диктування); запис не зупиняється
+    func snapshot() -> [Float] {
+        lock.withLock { isCollecting ? samples : [] }
+    }
+
     /// Лише в головному потоці. Без `generation` — про поточний запис.
     private func fail(_ message: String, generation: Int? = nil) {
         guard isRecording, generation == nil || generation == self.generation else { return }

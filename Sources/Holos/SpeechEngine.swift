@@ -24,4 +24,18 @@ enum SpeechEngineKind: String {
     }
 }
 
+/// Рушій, досить швидкий, щоб показувати текст, поки триває запис. Whisper — ні.
+/// Викликати з тієї самої черги, що й SpeechEngine.
+protocol LivePreviewEngine: SpeechEngine {
+    /// Перед кожним новим записом
+    func resetPreview()
+    /// Чернетка всього записаного досі (`samples` — від початку запису). `cancelled` перевіряється
+    /// якомога частіше: непотрібна чернетка не має затримувати фінальне розпізнавання в тій самій черзі
+    func preview(_ samples: [Float], prompt: String, language: String, cancelled: @escaping () -> Bool) -> String
+}
+
+extension SpeechEngineKind {
+    var supportsLivePreview: Bool { self != .whisper }
+}
+
 extension Transcriber: SpeechEngine {}

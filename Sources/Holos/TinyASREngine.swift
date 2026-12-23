@@ -23,7 +23,7 @@ enum TinyASRError: LocalizedError {
 ///
 /// На журналі диктувань помиляється частіше за Parakeet ultra (11,6 проти 8,5 % слів), здебільшого
 /// пропускаючи вставні слова («ну», «типу», «там»), зате на тиші не вигадує нічого.
-final class TinyASREngine: SpeechEngine {
+final class TinyASREngine: LivePreviewEngine {
     static var isAvailable: Bool {
         #if TINYASR
         return true
@@ -60,23 +60,38 @@ final class TinyASREngine: SpeechEngine {
 
     /// Слова з відповіді бібліотеки → текст. `join` — слово продовжує попереднє без пробілу
     static func text(from pieces: [String]) -> String {
-        struct Word: Decodable {
-            let text: String
-            let join: Bool?
+        text(from: pieces.flatMap { (try? JSONDecoder().decode([Word].self, from: Data($0.utf8))) ?? [] })
+    }
+
+    private static func text(from words: [Word]) -> String {
+        words.reduce(into: "") { result, word in
+            if !result.isEmpty && word.join != true { result += " " }
+            result += word.text
         }
-        var result = ""
-        for piece in pieces {
-            for word in (try? JSONDecoder().decode([Word].self, from: Data(piece.utf8))) ?? [] {
-                if !result.isEmpty && word.join != true { result += " " }
-                result += word.text
-            }
-        }
-        return result
+    }
+
+    private struct Word: Decodable {
+        let text: String
+        let join: Bool?
+    }
+
+    /// Подія потокового режиму: commit — остаточні слова (додаються), partial — ще не остаточні
+    /// (замінюють попередні); інші (мова, кінець репліки) для показу не потрібні
+    private struct Event: Decodable {
+        let type: String
+        let words: [Word]?
+        let open: [Word]?
+        let tail: [Word]?
     }
 
     #if TINYASR
     private var models: OpaquePointer?
     private var languages: [String] = []
+    /// Потоковий режим поточного запису (див. preview)
+    private var session: OpaquePointer?
+    private var sessionSamples = 0
+    private var committed: [Word] = []
+    private var pending: [Word] = []
 
     deinit { unload() }
 
@@ -96,6 +111,8 @@ final class TinyASREngine: SpeechEngine {
     }
 
     func unload() {
+        // Сесія посилається на модель, тож звільняється першою
+        resetPreview()
         tinyasr_free(models)
         models = nil
         languages = []
@@ -122,6 +139,52 @@ final class TinyASREngine: SpeechEngine {
         return Transcriber.clean(Self.text(from: pieces))
     }
 
+    // MARK: - Текст під час запису
+
+    func resetPreview() {
+        tinyasr_session_free(session)
+        session = nil
+        sessionSamples = 0
+        committed = []
+        pending = []
+    }
+
+    /// Сесія пам'ятає попередній звук, тож отримує лише новий — порціями, щоб скасування спрацьовувало швидко.
+    /// Вставляється не цей текст, а transcribe з усього запису
+    func preview(_ samples: [Float], prompt: String, language: String, cancelled: @escaping () -> Bool) -> String {
+        guard let models else { return "" }
+        if session == nil {
+            session = tinyasr_session_new(models, Self.codes(for: language, in: languages).joined(separator: ","), nil, nil, 0, 0)
+            if !prompt.isEmpty { tinyasr_session_set_context(session, prompt, nil, nil, 0) }
+        }
+        guard let session else { return "" }
+        let step = Int(AudioRecorder.sampleRate / 10)
+        while sessionSamples < samples.count {
+            if cancelled() { return "" }
+            let end = min(sessionSamples + step, samples.count)
+            let events = samples[sessionSamples..<end].withUnsafeBufferPointer {
+                tinyasr_session_push(session, $0.baseAddress, $0.count).map { String(cString: $0) }
+            }
+            sessionSamples = end
+            if let events { apply(events) }
+        }
+        return Transcriber.clean(Self.text(from: committed + pending))
+    }
+
+    private func apply(_ events: String) {
+        for event in (try? JSONDecoder().decode([Event].self, from: Data(events.utf8))) ?? [] {
+            switch event.type {
+            case "commit":
+                committed += event.words ?? []
+                pending = []
+            case "partial":
+                pending = (event.open ?? []) + (event.tail ?? [])
+            default:
+                break
+            }
+        }
+    }
+
     /// Швидкі ядра, але не більше одного кластера: між кластерами кроки чекають одне на одного
     private static let threads: UInt32 = {
         var count: Int32 = 0
@@ -134,5 +197,7 @@ final class TinyASREngine: SpeechEngine {
     func unload() {}
     func warmUp() {}
     func transcribe(_ input: [Float], prompt: String, language: String, options: Transcriber.Options) -> String { "" }
+    func resetPreview() {}
+    func preview(_ samples: [Float], prompt: String, language: String, cancelled: @escaping () -> Bool) -> String { "" }
     #endif
 }

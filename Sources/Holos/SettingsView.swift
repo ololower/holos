@@ -395,6 +395,16 @@ struct RecognitionPane: View {
                 Text("Швидкість")
             }
 
+            if settings.engine.supportsLivePreview {
+                Section {
+                    DescribedToggle(title: "Текст під час диктування",
+                                    description: "Над пігулкою видно слова, які модель уже почула. Вставляється все одно текст, розпізнаний з усього запису, тож точність та сама.",
+                                    isOn: $settings.livePreview)
+                } header: {
+                    Text("Експериментально")
+                }
+            }
+
             Section {
                 DescribedToggle(title: "Зберігати диктування на цьому Mac",
                                 description: "Holos записує на диск аудіо й текст кожного диктування — до і після замін, щоб знайти, які слова розпізнаються не так.",
@@ -460,7 +470,9 @@ struct RecognitionPane: View {
         case .parakeet: base = 353
         case .tinyasr: base = 520 + (settings.tinyASRLacksLanguage ? 40 : 0)
         }
-        return base + (settings.keepJournal ? 80 : 0)
+        // Розділ «Експериментально» з текстом під час диктування
+        let preview: CGFloat = settings.engine.supportsLivePreview ? 120 : 0
+        return base + preview + (settings.keepJournal ? 80 : 0)
     }
 
     /// Вибір моделі сам перемикає рушій: окремого перемикача рушія немає
