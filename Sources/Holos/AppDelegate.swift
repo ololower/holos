@@ -8,11 +8,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let settings = Settings.shared
     private let status = AppStatus.shared
     private let recorder = AudioRecorder()
-    private let whisper = Transcriber()
-    /// Експериментальний рушій (Settings.engine)
-    private let parakeet = ParakeetEngine()
+    /// Усі рушії; завантажена модель — лише в одного (див. loadModel)
+    private let engines: [SpeechEngineKind: SpeechEngine] = [
+        .whisper: Transcriber(), .parakeet: ParakeetEngine(), .tinyasr: TinyASREngine(),
+    ]
     /// Рушій, модель якого зараз завантажено чи вантажиться
-    private lazy var engine: SpeechEngine = whisper
+    private lazy var engine: SpeechEngine = engines[.whisper]!
     private let journal = Journal()
     /// Диктування для журналу (Settings.keepJournal), поки текст розпізнається
     private var journalEntry: (entry: Journal.Entry, samples: [Float])?
@@ -90,12 +91,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }.store(in: &cancellables)
 
         settings.$language.dropFirst().sink { [weak self] _ in
-            DispatchQueue.main.async { self?.updateStatusItem() }
+            DispatchQueue.main.async {
+                self?.settings.useTinyASRPackForLanguage()
+                self?.updateStatusItem()
+            }
         }.store(in: &cancellables)
 
         // Перезавантажуємо лише тоді, коли змінився рушій чи модель саме вибраного рушія
-        Publishers.CombineLatest3(settings.$engine, settings.$modelPath, settings.$parakeetModelPath)
-            .map { engine, whisperPath, parakeetPath in "\(engine.rawValue):\(engine == .parakeet ? parakeetPath : whisperPath)" }
+        Publishers.CombineLatest4(settings.$engine, settings.$modelPath, settings.$parakeetModelPath, settings.$tinyASRModelPath)
+            .map { engine, whisperPath, parakeetPath, tinyASRPath -> String in
+                switch engine {
+                case .whisper: return "\(engine.rawValue):\(whisperPath)"
+                case .parakeet: return "\(engine.rawValue):\(parakeetPath)"
+                case .tinyasr: return "\(engine.rawValue):\(tinyASRPath)"
+                }
+            }
             .removeDuplicates()
             .dropFirst()
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
@@ -117,8 +127,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Watchdog.markStopped()
         // У черзі розпізнавання: якщо воно якраз іде, дочекаємося його
         work.sync {
-            whisper.unload()
-            parakeet.unload()
+            engines.values.forEach { $0.unload() }
         }
         Log.app.notice("Holos завершено")
     }
@@ -177,16 +186,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Модель
 
-    /// Модель вибраного рушія; модель іншого звільняється, щоб не тримати в пам'яті обидві
+    /// Модель вибраного рушія; моделі інших звільняються, щоб не тримати в пам'яті кілька
     private func loadModel() {
         status.model = .loading
         let kind = settings.engine
         let path = settings.activeModelPath
         let warmUp = settings.warmUpModel
-        let (active, inactive): (SpeechEngine, SpeechEngine) = kind == .parakeet ? (parakeet, whisper) : (whisper, parakeet)
+        let active = engines[kind]!
+        let inactive = engines.filter { $0.key != kind }.values
         engine = active
         work.async { [status] in
-            inactive.unload()
+            inactive.forEach { $0.unload() }
             let start = Date()
             do {
                 try active.load(path: path)
@@ -525,8 +535,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 symbol = "mic.slash"; text = "Запис не вдався: \(lastError)"
             } else if let notice {
                 text = notice
+            } else if settings.tinyASRLacksLanguage {
+                symbol = "exclamationmark.triangle"
+                text = "У пакеті TinyASR немає цієї мови (\(DictationLanguage.name(for: settings.language))) — завантажте інший у налаштуваннях"
             } else {
-                let engineNote = settings.engine == .parakeet ? " · Parakeet" : ""
+                let engineNote = [.parakeet: " · Parakeet", .tinyasr: " · TinyASR"][settings.engine] ?? ""
                 text = "Готово — тримайте \(settings.triggerKey.shortTitle) і говоріть · \(DictationLanguage.name(for: settings.language))\(engineNote)"
             }
         }

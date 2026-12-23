@@ -8,9 +8,10 @@ if [[ ! -d Vendor/whisper.xcframework || ! -f Resources/ggml-silero-v6.2.0.bin ]
     exit 1
 fi
 
-swift build -c release --arch arm64
+# Package.swift перевіряє, чи є Vendor/tinyasr.xcframework, — кеш маніфесту цього не помітив би
+swift build -c release --arch arm64 --manifest-cache none
 # Тека з результатом залежить від версії Swift (.build/arm64-apple-macosx/release, .build/out/Products/Release…)
-BIN_PATH="$(swift build -c release --arch arm64 --show-bin-path)"
+BIN_PATH="$(swift build -c release --arch arm64 --manifest-cache none --show-bin-path)"
 
 APP=build/Holos.app
 rm -rf "$APP"
@@ -23,6 +24,9 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(git rev-list --count HEAD 2>/dev/null || echo 1)" "$APP/Contents/Info.plist"
 cp Resources/ggml-silero-v6.2.0.bin Resources/AppIcon.icns "$APP/Contents/Resources/"
 cp -R Vendor/whisper.xcframework/macos-arm64_x86_64/whisper.framework "$APP/Contents/Frameworks/"
+if [[ -d Vendor/tinyasr.xcframework ]]; then
+    cp Vendor/tinyasr.xcframework/LICENSE "$APP/Contents/Resources/TinyASR-LICENSE.txt"
+fi
 
 # Локальний сертифікат (scripts/setup-signing.sh) — дозволи переживають перезбирання.
 # Без нього ad-hoc: після кожного перезбирання дозволи доведеться надавати знову.

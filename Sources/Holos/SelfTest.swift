@@ -36,7 +36,7 @@ enum SelfTest {
             parakeet.tuning = tuning
             engine = parakeet
         } else {
-            engine = Transcriber()
+            engine = engineKind.makeEngine()
         }
         do {
             try engine.load(path: modelPath)
@@ -90,7 +90,7 @@ enum SelfTest {
         let seconds = Double(samples.count) / AudioRecorder.sampleRate
         print(String(format: "Аудіо: %.1f с (%.0f Гц → 16000 Гц)", seconds, format.sampleRate))
 
-        let engine: SpeechEngine = engineKind == .parakeet ? ParakeetEngine() : Transcriber()
+        let engine: SpeechEngine = engineKind.makeEngine()
         let loadStart = Date()
         do {
             try engine.load(path: modelPath)
@@ -135,6 +135,28 @@ enum SelfTest {
             : TextInserter.Surroundings(before: character(before ?? "край"), after: character(after ?? "край"))
         print("Вставиться: «\(TextInserter.spaced(replaced, around: around))»")
         return 0
+    }
+
+    /// Завантажує мовний пакет TinyASR без інтерфейсу — тим самим кодом, що й кнопка в налаштуваннях
+    static func downloadTinyASR(_ id: String, to directory: URL) -> Int32 {
+        guard let pack = TinyASRPack.all.first(where: { $0.id == id }) else {
+            print("Немає пакета «\(id)». Доступні: \(TinyASRPack.all.map(\.id).joined(separator: ", "))")
+            return 1
+        }
+        print("Завантажую \(pack.title) (\(pack.bytes / 1_000_000) МБ)…")
+        var code: Int32?
+        Task {
+            do {
+                try await TinyASRDownloader.install(pack, in: directory) { _ in }
+                print("✓ \(directory.appendingPathComponent(pack.fileName).path)")
+                code = 0
+            } catch {
+                print("Не вдалося: \(error.localizedDescription)")
+                code = 1
+            }
+        }
+        while code == nil { RunLoop.main.run(until: Date().addingTimeInterval(0.05)) }
+        return code ?? 1
     }
 
     /// Запис із мікрофона без інтерфейсу — тим самим AudioRecorder, що й під час диктування.
@@ -190,6 +212,19 @@ enum SelfTest {
             print("Збережено: \(path) (\(Int(window.frame.width))×\(Int(window.frame.height)))")
         }
         window.orderOut(nil)
+        guard TinyASREngine.isAvailable else { return 0 }
+        // Вибір пакета TinyASR відкривається поверх вкладки «Розпізнавання»
+        let sheet = NSWindow(contentViewController: NSHostingController(rootView: TinyASRPackSheet { }))
+        sheet.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        sheet.orderFrontRegardless()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        guard let view = sheet.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return 1 }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let path = (directory as NSString).appendingPathComponent("settings-tinyasr-packs.png")
+        guard let png = bitmap.representation(using: .png, properties: [:]),
+              (try? png.write(to: URL(fileURLWithPath: path))) != nil else { return 1 }
+        print("Збережено: \(path)")
+        sheet.orderOut(nil)
         return 0
     }
 

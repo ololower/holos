@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Розпізнати заново всі розмічені записи журналу — щоб заміряти зміну проти еталона.
 
-    python3 scripts/journal/rerun.py <назва> [--engine parakeet|whisper] [--tune "blankPenalty=1"] [--model <шлях>]
+    python3 scripts/journal/rerun.py <назва> [--engine parakeet|whisper|tinyasr] [--tune "blankPenalty=1"] [--model <шлях>]
                                      [--journal <тека>] [--app build/Holos.app] [-- інші параметри Holos]
 
 Результат — <тека журналу>/runs/<назва>.jsonl ({"id", "text", "seconds"}); оцінка:
@@ -22,7 +22,7 @@ from evaluate import default_journal  # noqa: E402
 def main():
     parser = argparse.ArgumentParser(description="Розпізнати заново розмічені записи журналу")
     parser.add_argument("name", help="назва варіанта — ім'я файлу в runs/")
-    parser.add_argument("--engine", default="parakeet", choices=["parakeet", "whisper"])
+    parser.add_argument("--engine", default="parakeet", choices=["parakeet", "whisper", "tinyasr"])
     parser.add_argument("--tune", help="параметри Parakeet: «blankPenalty=1,padSeconds=0.3»")
     parser.add_argument("--model", help="модель (за замовчуванням — як у Holos)")
     parser.add_argument("--journal", help="тека журналу (за замовчуванням — з налаштувань Holos)")

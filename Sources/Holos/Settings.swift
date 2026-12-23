@@ -64,6 +64,20 @@ final class Settings: ObservableObject {
             : modelsDirectory.appendingPathComponent("parakeet-tdt-0.6b-v3-coreml").path
     }
 
+    /// Модель рушія, якщо в налаштуваннях не вибрано іншої
+    static func defaultModelPath(for engine: SpeechEngineKind) -> String {
+        switch engine {
+        case .whisper: return defaultModelPath
+        case .parakeet: return defaultParakeetModelPath
+        case .tinyasr: return defaultTinyASRModelPath
+        }
+    }
+
+    /// Пакет TinyASR із мовою за замовчуванням
+    static var defaultTinyASRModelPath: String {
+        (TinyASRPack.recommended(for: DictationLanguage.defaultCode).first ?? TinyASRPack.all[0]).path
+    }
+
     static var defaultModelPath: String {
         // Повна large-v3 помітно точніша для української, ніж turbo; turbo — удвічі швидша
         modelsDirectory.appendingPathComponent("ggml-large-v3-q5_0.bin").path
@@ -150,17 +164,40 @@ final class Settings: ObservableObject {
         didSet { defaults.set(parakeetModelPath, forKey: "parakeetModelPath") }
     }
 
+    /// Мовний пакет TinyASR
+    @Published var tinyASRModelPath: String {
+        didSet { defaults.set(tinyASRModelPath, forKey: "tinyASRModelPath") }
+    }
+
     /// Модель рушія, який зараз вибрано
     var activeModelPath: String {
-        engine == .parakeet ? parakeetModelPath : modelPath
+        switch engine {
+        case .whisper: return modelPath
+        case .parakeet: return parakeetModelPath
+        case .tinyasr: return tinyASRModelPath
+        }
+    }
+
+    /// Вибрано пакет TinyASR, у якому немає мови диктування
+    var tinyASRLacksLanguage: Bool {
+        guard engine == .tinyasr, language != DictationLanguage.auto,
+              let pack = TinyASRPack.pack(at: tinyASRModelPath) else { return false }
+        return !pack.supports(language)
+    }
+
+    /// Мову змінили на ту, якої немає у вибраному пакеті TinyASR, — беремо завантажений пакет, де вона є
+    func useTinyASRPackForLanguage() {
+        guard tinyASRLacksLanguage,
+              let pack = TinyASRPack.recommended(for: language).first(where: \.isInstalled) else { return }
+        tinyASRModelPath = pack.path
     }
 
     /// Вибір моделі сам перемикає рушій
     func use(_ path: String, engine: SpeechEngineKind) {
-        if engine == .parakeet {
-            parakeetModelPath = path
-        } else {
-            modelPath = path
+        switch engine {
+        case .whisper: modelPath = path
+        case .parakeet: parakeetModelPath = path
+        case .tinyasr: tinyASRModelPath = path
         }
         self.engine = engine
     }
@@ -171,14 +208,19 @@ final class Settings: ObservableObject {
     @discardableResult
     func useInstalledModelIfMissing() -> InstalledModel? {
         let path = activeModelPath
-        let exists = engine == .parakeet ? ParakeetEngine.isModelDirectory(path) : FileManager.default.fileExists(atPath: path)
+        let exists: Bool
+        switch engine {
+        case .whisper: exists = FileManager.default.fileExists(atPath: path)
+        case .parakeet: exists = ParakeetEngine.isModelDirectory(path)
+        case .tinyasr: exists = TinyASREngine.isAvailable && TinyASREngine.isModelFile(path)
+        }
         guard !exists else { return nil }
         let installed = InstalledModel.scan()
         func best(_ kind: SpeechEngineKind) -> InstalledModel? {
             let models = installed.filter { $0.engine == kind }
-            return models.first { [Settings.defaultModelPath, Settings.defaultParakeetModelPath].contains($0.path) } ?? models.first
+            return models.first { $0.path == Settings.defaultModelPath(for: kind) } ?? models.first
         }
-        guard let model = best(engine) ?? best(engine == .whisper ? .parakeet : .whisper) else { return nil }
+        guard let model = best(engine) ?? [.whisper, .parakeet, .tinyasr].lazy.compactMap(best).first else { return nil }
         use(model.path, engine: model.engine)
         return model
     }
@@ -213,6 +255,7 @@ final class Settings: ObservableObject {
         modelPath = defaults.string(forKey: "modelPath") ?? Settings.defaultModelPath
         engine = SpeechEngineKind(rawValue: defaults.string(forKey: "engine") ?? "") ?? .whisper
         parakeetModelPath = defaults.string(forKey: "parakeetModelPath") ?? Settings.defaultParakeetModelPath
+        tinyASRModelPath = defaults.string(forKey: "tinyASRModelPath") ?? Settings.defaultTinyASRModelPath
         prompt = defaults.string(forKey: "prompt") ?? ""
         playSounds = defaults.object(forKey: "playSounds") as? Bool ?? true
         keepJournal = defaults.bool(forKey: "keepJournal")
@@ -252,11 +295,12 @@ struct InstalledModel: Identifiable, Hashable {
 
     var id: String { path }
 
-    /// Файли ggml-*.bin (whisper) і теки Core ML (Parakeet) у теці моделей; недокачані (.part) пропускаються
+    /// Файли ggml-*.bin (whisper), теки Core ML (Parakeet) і пакети TinyASR у теці моделей; недокачані (.part) пропускаються
     static func scan() -> [InstalledModel] {
         let directory = Settings.modelsDirectory
         let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        return names.sorted().compactMap { name in
+        let tinyASR = TinyASREngine.isAvailable ? TinyASRPack.all.filter(\.isInstalled) : []
+        return names.sorted().compactMap { name -> InstalledModel? in
             let path = directory.appendingPathComponent(name).path
             if name.hasPrefix("ggml-") && name.hasSuffix(".bin") {
                 return InstalledModel(path: path, engine: .whisper, title: title(for: name))
@@ -265,7 +309,7 @@ struct InstalledModel: Identifiable, Hashable {
                 return InstalledModel(path: path, engine: .parakeet, title: title(for: name))
             }
             return nil
-        }
+        } + tinyASR.map { InstalledModel(path: $0.path, engine: .tinyasr, title: $0.title) }
     }
 
     static func title(for name: String) -> String {
@@ -274,7 +318,7 @@ struct InstalledModel: Identifiable, Hashable {
         case "ggml-large-v3-turbo-q8_0.bin": return "Whisper large-v3 turbo"
         case "parakeet-ultra-coreml": return "Parakeet ultra"
         case "parakeet-tdt-0.6b-v3-coreml": return "Parakeet v3"
-        default: return name
+        default: return TinyASRPack.pack(at: name)?.title ?? name
         }
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 
 /// Рушій розпізнавання. Не потокобезпечний: викликати з однієї послідовної черги.
 protocol SpeechEngine: AnyObject {
-    /// `path` — файл моделі (whisper) або тека з моделями Core ML (Parakeet)
+    /// `path` — файл моделі (whisper) або тека з моделями Core ML (Parakeet), або мовний пакет (TinyASR)
     func load(path: String) throws
     func unload()
     /// Перше розпізнавання після завантаження повільніше — проганяємо секунду тиші заздалегідь
@@ -13,7 +13,15 @@ protocol SpeechEngine: AnyObject {
 
 /// Рушій вибирається разом із моделлю (InstalledModel) — окремого перемикача немає
 enum SpeechEngineKind: String {
-    case whisper, parakeet
+    case whisper, parakeet, tinyasr
+
+    func makeEngine() -> SpeechEngine {
+        switch self {
+        case .whisper: return Transcriber()
+        case .parakeet: return ParakeetEngine()
+        case .tinyasr: return TinyASREngine()
+        }
+    }
 }
 
 extension Transcriber: SpeechEngine {}

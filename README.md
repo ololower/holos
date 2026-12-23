@@ -19,16 +19,18 @@
 - **Анімація внизу екрана**: запис → розпізнавання → готово (або червоний хрестик, якщо мікрофон не спрацював)
 - **Підказка** для імен і термінів і **заміни** для слів, які модель усе одно пише не так
 - **Експериментальний рушій Parakeet** (NVIDIA) — розпізнає в 10–14 разів швидше за whisper
+- **Експериментальний рушій TinyASR** (Telegram) — мовні пакети по 30–40 МБ, які завантажуються прямо з налаштувань
 - **Детектор мовлення Silero VAD** — на тиші й шумі нічого не вигадує
 - **Перезапуск після збою** і журнал у системному журналі macOS
-- **Жодного з'єднання з інтернетом**: у Holos немає мережевого коду
+- **Працює без інтернету**: до мережі Holos звертається лише тоді, коли ви самі завантажуєте мовний пакет TinyASR
 
 ## Вимоги
 
 - Mac на Apple Silicon (M1 і новіші)
 - macOS 14 або новіша
 - Xcode зі Swift 5.10 або новішим
-- Близько 1,5 ГБ вільного місця (з рушієм Parakeet — ще 0,6 ГБ); інтернет — лише для першого завантаження залежностей і моделі
+- Близько 1,5 ГБ вільного місця (з рушієм Parakeet — ще 0,6 ГБ); інтернет — лише для завантаження залежностей і моделей
+- Для рушія TinyASR — ще [Rust](https://rustup.rs) (за бажанням: без нього Holos збереться без TinyASR)
 
 Перевірено на macOS 27.0.1, M1 Max, Xcode 26.6. На старіших версіях macOS не перевірялося.
 
@@ -61,7 +63,7 @@ scripts/update.sh
 
 Скрипт показує, що змінилося, підтягує нову версію з GitHub, за потреби оновлює залежності, перезбирає й перезапускає Holos. Якщо оновлень немає, нічого не робить. Дозволи після оновлення зберігаються, якщо налаштовано підпис (`scripts/setup-signing.sh`).
 
-Сам застосунок оновлень не перевіряє й до мережі не звертається — оновлюєтеся лише тоді, коли запускаєте скрипт.
+Сам застосунок оновлень не перевіряє — оновлюєтеся лише тоді, коли запускаєте скрипт.
 
 ## Використання
 
@@ -211,15 +213,32 @@ python3 scripts/journal/evaluate.py "<тека журналу>/runs/нова.jso
 - **Перший запуск** після завантаження моделі — до 20 с: macOS компілює її для Neural Engine. Далі модель вантажиться за 0,1 с.
 - Записи, довші за 15 с, Holos ріже в паузах і розпізнає частинами.
 
-Моделі — Core ML-конвертації від [FluidInference](https://huggingface.co/FluidInference). Логіку декодування Holos повторює за [FluidAudio](https://github.com/FluidInference/FluidAudio), але без цієї бібліотеки: у ній є мережевий код, а в Holos його немає.
+Моделі — Core ML-конвертації від [FluidInference](https://huggingface.co/FluidInference). Логіку декодування Holos повторює за [FluidAudio](https://github.com/FluidInference/FluidAudio), але без цієї бібліотеки: у ній є власний мережевий код.
+
+### TinyASR (експериментально)
+
+Третій рушій — [TinyASR](https://github.com/dkaraush/tinyasr) від Telegram: 38 мовних пакетів по 30–40 МБ, працює на процесорі. Налаштування → «Розпізнавання» → «Модель» → «TinyASR: вибрати пакет…» відкриває список пакетів, і першими стоять ті, де є ваша мова. Завантажується лише вибраний (для української — `en-ru-uk`, 33 МБ) і один на всі пакети детектор мовлення (2 МБ). Доки пакет завантажується, працює попередня модель. Файли закріплено на коміті й перевірено за SHA-256; лежать вони в `models/tinyasr/`.
+
+Рушій підключається під час збирання: `scripts/fetch-deps.sh` збирає бібліотеку з коду, якщо є Rust. Щоб обійтися без неї: `HOLOS_WITHOUT_TINYASR=1 scripts/fetch-deps.sh`.
+
+Замір на журналі диктувань українською (262 записи з мовленням, 32 без нього):
+
+| | неправильних слів | пропущених слів | вигадав на тиші |
+|---|---|---|---|
+| Parakeet ultra | 8,5 % | 42 | 1 з 32 |
+| TinyASR `en-ru-uk` | 11,6 % | 156 | 0 з 32 |
+
+- **Пропускає вставні слова** («ну», «типу», «там») — текст виходить чистішим, але інколи зникає й потрібне.
+- **Мову краще вибрати явно**: з автовизначенням неправильних слів стає 34,6 %. Якщо у вибраному пакеті немає потрібної мови, Holos візьме інший завантажений пакет або запропонує завантажити.
+- **Підказку використовує**: рідкісні слова з неї модель вибирає охочіше.
 
 ## Приватність
 
-- Мережевого коду в Holos немає, і `whisper.framework` мережевих функцій не імпортує. Перевірити самостійно:
+- Аудіо й текст нікуди не передаються. До мережі Holos звертається в одному місці (`TinyASRDownloader.swift`): коли ви натискаєте «Завантажити» біля мовного пакета, він забирає файл із huggingface.co. `whisper.framework` мережевих функцій не імпортує. Перевірити самостійно:
   ```bash
   lsof -nP -a -p "$(pgrep -x Holos)" -i   # порожньо
   ```
-- Інтернет потрібен лише скриптам `fetch-deps.sh` і `download-model.sh`, які ви запускаєте самі.
+- Ще інтернет потрібен скриптам `fetch-deps.sh`, `download-model.sh` і `update.sh`, які ви запускаєте самі.
 
 **Що зберігається і де:**
 
@@ -278,6 +297,9 @@ Sources/Holos/
   SpeechEngine.swift       спільний протокол рушіїв розпізнавання
   Transcriber.swift        рушій whisper: обгортка whisper.cpp і всі параметри розпізнавання
   ParakeetEngine.swift     експериментальний рушій Parakeet (Core ML): TDT-декодування, мовне упередження
+  TinyASREngine.swift      експериментальний рушій TinyASR (бібліотека на Rust, вмикається умовою TINYASR)
+  TinyASRPack.swift        каталог мовних пакетів TinyASR: мови, розміри, контрольні суми
+  TinyASRDownloader.swift  завантаження пакетів — єдиний мережевий код у Holos
   Replacements.swift       заміни після розпізнавання (вкладка «Заміни»)
   Journal.swift            журнал диктувань: аудіо й текст на кожному кроці («Зберігати диктування»)
   Languages.swift          список мов із whisper, назви українською
@@ -301,12 +323,15 @@ scripts/journal/           журнал диктувань: label.py + label.htm
 
 ```bash
 # розпізнати аудіофайл (мова за замовчуванням — uk); --warmup і --no-fallback — як у «Швидкості»
-build/Holos.app/Contents/MacOS/Holos --transcribe фраза.wav [--engine whisper|parakeet] [--model шлях] [--prompt "підказка"] [--language en|auto] \
+build/Holos.app/Contents/MacOS/Holos --transcribe фраза.wav [--engine whisper|parakeet|tinyasr] [--model шлях] [--prompt "підказка"] [--language en|auto] \
     [--warmup] [--no-fallback]
 
 # багато файлів однією моделлю: список шляхів по одному на рядок → рядок JSON на файл.
 # --tune — параметри декодування Parakeet для замірів (ParakeetEngine.Tuning); у застосунку завжди типові
 build/Holos.app/Contents/MacOS/Holos --transcribe-batch список.txt --engine parakeet [--tune "blankPenalty=1,padSeconds=0.3"]
+
+# завантажити мовний пакет TinyASR (без --to — туди, де його шукає Holos)
+build/Holos.app/Contents/MacOS/Holos --download-tinyasr en-ru-uk [--to тека/]
 
 # заміни й пробіли: що вставиться, якщо перед курсором «о», а після — кінець поля
 build/Holos.app/Contents/MacOS/Holos --postprocess "Пі ейч пі шторм." --rules "пі ейч пі шторм > PhpStorm" --before о --after край
@@ -353,8 +378,9 @@ scripts/make-icon.sh
 | [Моделі Whisper](https://github.com/openai/whisper) (OpenAI), ggml-конвертація | large-v3 | MIT |
 | [Silero VAD](https://github.com/snakers4/silero-vad), ggml-конвертація | v6.2.0 | MIT |
 | [Parakeet TDT 0.6B v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (NVIDIA), [parakeet-ultra](https://huggingface.co/moondream/parakeet-ultra) (Moondream) — Core ML від [FluidInference](https://huggingface.co/FluidInference), за потреби | закріплені коміти в `download-model.sh` | CC-BY-4.0 |
+| [TinyASR](https://github.com/dkaraush/tinyasr) (Telegram) — бібліотека й мовні пакети, за бажанням | закріплені коміти у `fetch-deps.sh` і `TinyASRPack.swift` | GPL-3.0-or-later |
 | Логіка TDT-декодування — за [FluidAudio](https://github.com/FluidInference/FluidAudio) (код не підключається) | — | Apache 2.0 |
 
 ## Ліцензія
 
-[MIT](LICENSE)
+Код Holos — [MIT](LICENSE). TinyASR — GPL-3.0-or-later, тож зібраний застосунок, у якому він є, поширювати можна лише на умовах GPL. Для збірки без цього обмеження: `HOLOS_WITHOUT_TINYASR=1 scripts/fetch-deps.sh`, тоді `scripts/build.sh`.

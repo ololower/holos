@@ -7,7 +7,7 @@ if Watchdog.isWatchdogProcess {
 }
 
 // Режим перевірки без інтерфейсу:
-// Holos --transcribe <аудіофайл> [--engine whisper|parakeet] [--model <шлях>] [--prompt <підказка>]
+// Holos --transcribe <аудіофайл> [--engine whisper|parakeet|tinyasr] [--model <шлях>] [--prompt <підказка>]
 //       [--language <код|auto>] [--warmup] [--no-fallback]
 if let i = CommandLine.arguments.firstIndex(of: "--transcribe"), i + 1 < CommandLine.arguments.count {
     func option(_ name: String) -> String? {
@@ -18,7 +18,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--transcribe"), i + 1 < Command
     let engine = SpeechEngineKind(rawValue: option("--engine") ?? "") ?? .whisper
     exit(SelfTest.run(file: CommandLine.arguments[i + 1],
                       engineKind: engine,
-                      modelPath: option("--model") ?? (engine == .parakeet ? Settings.defaultParakeetModelPath : Settings.defaultModelPath),
+                      modelPath: option("--model") ?? Settings.defaultModelPath(for: engine),
                       prompt: option("--prompt") ?? "",
                       language: option("--language") ?? DictationLanguage.defaultCode,
                       options: Transcriber.Options(noFallback: flags.contains("--no-fallback")),
@@ -26,7 +26,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--transcribe"), i + 1 < Command
 }
 
 // Багато файлів однією моделлю — для замірів на журналі (scripts/journal/evaluate.py):
-// Holos --transcribe-batch <список шляхів> [--engine whisper|parakeet] [--model <шлях>] [--prompt <підказка>]
+// Holos --transcribe-batch <список шляхів> [--engine whisper|parakeet|tinyasr] [--model <шлях>] [--prompt <підказка>]
 //       [--language <код|auto>] [--no-fallback] [--tune "blankPenalty=1,padSeconds=0.3"]
 // --tune — параметри Parakeet (ParakeetEngine.Tuning); у застосунку завжди типові.
 if let i = CommandLine.arguments.firstIndex(of: "--transcribe-batch"), i + 1 < CommandLine.arguments.count {
@@ -45,7 +45,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--transcribe-batch"), i + 1 < C
     }
     exit(SelfTest.batch(list: CommandLine.arguments[i + 1],
                         engineKind: engine,
-                        modelPath: option("--model") ?? (engine == .parakeet ? Settings.defaultParakeetModelPath : Settings.defaultModelPath),
+                        modelPath: option("--model") ?? Settings.defaultModelPath(for: engine),
                         prompt: option("--prompt") ?? "",
                         language: option("--language") ?? DictationLanguage.defaultCode,
                         options: Transcriber.Options(noFallback: CommandLine.arguments.contains("--no-fallback")),
@@ -63,6 +63,14 @@ if let i = CommandLine.arguments.firstIndex(of: "--postprocess"), i + 1 < Comman
     let replacements = option("--rules").map { Replacements(Replacements.parse($0)) } ?? Settings.shared.replacements
     exit(SelfTest.postprocess(CommandLine.arguments[i + 1], replacements: replacements,
                               before: option("--before"), after: option("--after")))
+}
+
+// Мовний пакет TinyASR без інтерфейсу: Holos --download-tinyasr <пакет> [--to <тека>]
+if let i = CommandLine.arguments.firstIndex(of: "--download-tinyasr"), i + 1 < CommandLine.arguments.count {
+    let j = CommandLine.arguments.firstIndex(of: "--to")
+    let directory = j.flatMap { $0 + 1 < CommandLine.arguments.count ? CommandLine.arguments[$0 + 1] : nil }
+    exit(SelfTest.downloadTinyASR(CommandLine.arguments[i + 1],
+                                  to: directory.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? TinyASRPack.directory))
 }
 
 // Запис із мікрофона без інтерфейсу: Holos --record <секунди> [--microphone <UID>]

@@ -1,11 +1,13 @@
 #!/bin/bash
-# Завантажує залежності збірки: whisper.cpp (xcframework) і детектор мовлення Silero VAD.
+# Завантажує залежності збірки: whisper.cpp (xcframework), детектор мовлення Silero VAD і TinyASR.
+# TinyASR збирається з коду, тому потребує Rust; без нього Holos збереться без цього рушія.
 # Версії зафіксовано, кожен файл перевіряється за SHA-256 з офіційних джерел.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 WHISPER_BUILD="b5130" # whisper.cpp v1.9.4
 WHISPER_SHA256="033a43b0174e8cf9b366f72e4a428cdcf126f93ad1c87d3fa119a96bed6f231a"
+TINYASR_COMMIT="b96f6cd1c8d98f86b74098f58cad70a89b64b7c6"
 VAD_FILE="ggml-silero-v6.2.0.bin"
 VAD_SHA256="2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
 
@@ -46,4 +48,34 @@ else
     verify "$TMP/$VAD_FILE" "$VAD_SHA256"
     mv "$TMP/$VAD_FILE" "Resources/$VAD_FILE"
     echo "✓ Silero VAD → Resources/$VAD_FILE"
+fi
+
+# TinyASR (GPL-3.0-or-later): лише код, без моделей — вони в репозиторії важать понад гігабайт, а мовні
+# пакети Holos завантажує сам. Цілість коду гарантує хеш коміту. Не потрібен — HOLOS_WITHOUT_TINYASR=1
+if [[ -n "${HOLOS_WITHOUT_TINYASR:-}" ]]; then
+    rm -rf Vendor/tinyasr.xcframework Vendor/tinyasr.version
+    echo "– TinyASR пропущено (HOLOS_WITHOUT_TINYASR)"
+elif [[ -d Vendor/tinyasr.xcframework && "$(cat Vendor/tinyasr.version 2>/dev/null)" == "$TINYASR_COMMIT" ]]; then
+    echo "✓ TinyASR ${TINYASR_COMMIT:0:7} уже є"
+elif ! command -v cargo >/dev/null; then
+    echo "– TinyASR пропущено: немає Rust. Щоб додати цей рушій, встановіть Rust (https://rustup.rs) і запустіть скрипт знову"
+else
+    echo "Збираю TinyASR ${TINYASR_COMMIT:0:7}…"
+    SRC="$TMP/tinyasr"
+    git init --quiet "$SRC"
+    git -C "$SRC" remote add origin https://github.com/dkaraush/tinyasr.git
+    git -C "$SRC" sparse-checkout set --no-cone '/Cargo.toml' '/LICENSE' '/README.md' '/src/' '/include/'
+    git -C "$SRC" fetch --quiet --depth 1 --filter=blob:none origin "$TINYASR_COMMIT"
+    git -C "$SRC" -c advice.detachedHead=false checkout --quiet "$TINYASR_COMMIT"
+    (cd "$SRC" && MACOSX_DEPLOYMENT_TARGET=14.0 cargo build --quiet --release --features c-api --target aarch64-apple-darwin)
+    mkdir -p "$TMP/tinyasr-headers"
+    cp "$SRC/include/tinyasr.h" "$TMP/tinyasr-headers/"
+    printf 'module CTinyASR {\n    header "tinyasr.h"\n    export *\n}\n' > "$TMP/tinyasr-headers/module.modulemap"
+    mkdir -p Vendor
+    rm -rf Vendor/tinyasr.xcframework
+    xcodebuild -create-xcframework -library "$SRC/target/aarch64-apple-darwin/release/libtinyasr.a" \
+        -headers "$TMP/tinyasr-headers" -output Vendor/tinyasr.xcframework >/dev/null
+    cp "$SRC/LICENSE" Vendor/tinyasr.xcframework/LICENSE
+    echo "$TINYASR_COMMIT" > Vendor/tinyasr.version
+    echo "✓ TinyASR ${TINYASR_COMMIT:0:7} → Vendor/tinyasr.xcframework"
 fi
