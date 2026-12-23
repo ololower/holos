@@ -17,7 +17,7 @@ struct TinyASRPack: Identifiable, Hashable {
     var path: String { Self.directory.appendingPathComponent(fileName).path }
 
     /// Пакет на диску разом із детектором мовлення, без якого він не завантажиться
-    var isInstalled: Bool { TinyASREngine.isModelFile(path) }
+    var isInstalled: Bool { TinyASREngine.isModel(path) }
 
     func supports(_ language: String) -> Bool { languages.contains(Self.packCode(language)) }
 

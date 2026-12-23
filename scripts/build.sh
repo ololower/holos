@@ -39,9 +39,17 @@ codesign --force --sign "$IDENTITY" "$APP/Contents/Frameworks/whisper.framework"
 codesign --force --sign "$IDENTITY" "$APP"
 echo "Зібрано: $(pwd)/$APP"
 
+# Перше встановлення: жодної моделі ще немає — беремо типову (українська, англійська, російська), щоб диктувати
+# можна було одразу. Для вже встановлених моделей нічого не змінюється
 MODELS="$HOME/Library/Application Support/Holos/models"
-if ! compgen -G "$MODELS/ggml-*.bin" >/dev/null && ! compgen -G "$MODELS/parakeet-*-coreml" >/dev/null; then
-    echo "Моделі розпізнавання ще немає — завантажте її: scripts/download-model.sh (Whisper) або scripts/download-model.sh parakeet-ultra (Parakeet)"
+if ! compgen -G "$MODELS/ggml-*.bin" >/dev/null && ! compgen -G "$MODELS/parakeet-*-coreml" >/dev/null \
+    && ! compgen -G "$MODELS/tinyasr/*.tzf" >/dev/null; then
+    if [[ "${1:-}" == "--install" && -d Vendor/tinyasr.xcframework ]]; then
+        "$APP/Contents/MacOS/Holos" --download-tinyasr en-ru-uk \
+            || echo "Модель не завантажилася — це можна зробити в Holos: Налаштування → «Розпізнавання»" >&2
+    else
+        echo "Моделі розпізнавання ще немає: виберіть її в налаштуваннях Holos або запустіть scripts/download-model.sh parakeet-ultra"
+    fi
 fi
 
 if [[ "${1:-}" == "--install" ]]; then

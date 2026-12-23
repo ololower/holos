@@ -1,8 +1,9 @@
 #!/bin/bash
 # Завантажує модель розпізнавання туди, де її шукає Holos.
 # Використання: scripts/download-model.sh [large-v3|turbo|parakeet-ultra|parakeet-v3]   (за замовчуванням large-v3)
-#   large-v3, turbo — whisper (рушій за замовчуванням)
-#   parakeet-ultra, parakeet-v3 — Core ML-моделі для експериментального рушія Parakeet
+#   large-v3, turbo — Whisper
+#   parakeet-ultra, parakeet-v3 — Parakeet у Core ML
+# Пакети TinyASR (типова модель) завантажує сам Holos
 set -euo pipefail
 
 DIR="$HOME/Library/Application Support/Holos/models"

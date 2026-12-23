@@ -1,4 +1,4 @@
-import Foundation
+import SwiftUI
 #if TINYASR
 import CTinyASR
 #endif
@@ -33,7 +33,7 @@ final class TinyASREngine: LivePreviewEngine {
     }
 
     /// Пакет і детектор мовлення поруч із ним
-    static func isModelFile(_ path: String) -> Bool {
+    static func isModel(_ path: String) -> Bool {
         (path as NSString).pathExtension == TinyASRPack.fileExtension
             && FileManager.default.fileExists(atPath: path)
             && FileManager.default.fileExists(atPath: vadPath(for: path))
@@ -119,17 +119,17 @@ final class TinyASREngine: LivePreviewEngine {
     }
 
     func warmUp() {
-        _ = transcribe([Float](repeating: 0, count: Int(AudioRecorder.sampleRate)), prompt: "", language: "auto",
-                       options: Transcriber.Options())
+        _ = transcribe([Float](repeating: 0, count: Int(AudioRecorder.sampleRate)), language: "auto", options: EngineOptions())
     }
 
     /// Підказка тут — справжнє підсилення: рідкісні слова з неї модель вибирає охочіше
-    func transcribe(_ input: [Float], prompt: String, language: String, options: Transcriber.Options) -> String {
+    func transcribe(_ input: [Float], language: String, options: EngineOptions) -> String {
         guard let models, !input.isEmpty else { return "" }
         let codes = Self.codes(for: language, in: languages).joined(separator: ",")
         // 0 — типова ширина пошуку
         guard let file = tinyasr_file_new(models, codes, 0) else { return "" }
         defer { tinyasr_file_free(file) }
+        let prompt = options.text(Self.prompt)
         if !prompt.isEmpty { tinyasr_file_set_context(file, prompt, nil, nil, 0) }
         tinyasr_file_push(file, input, input.count)
         tinyasr_file_finish(file)
@@ -151,10 +151,11 @@ final class TinyASREngine: LivePreviewEngine {
 
     /// Сесія пам'ятає попередній звук, тож отримує лише новий — порціями, щоб скасування спрацьовувало швидко.
     /// Вставляється не цей текст, а transcribe з усього запису
-    func preview(_ samples: [Float], prompt: String, language: String, cancelled: @escaping () -> Bool) -> String {
+    func preview(_ samples: [Float], language: String, options: EngineOptions, cancelled: @escaping () -> Bool) -> String {
         guard let models else { return "" }
         if session == nil {
             session = tinyasr_session_new(models, Self.codes(for: language, in: languages).joined(separator: ","), nil, nil, 0, 0)
+            let prompt = options.text(Self.prompt)
             if !prompt.isEmpty { tinyasr_session_set_context(session, prompt, nil, nil, 0) }
         }
         guard let session else { return "" }
@@ -196,8 +197,44 @@ final class TinyASREngine: LivePreviewEngine {
     func load(path: String) throws { throw TinyASRError.notBuilt }
     func unload() {}
     func warmUp() {}
-    func transcribe(_ input: [Float], prompt: String, language: String, options: Transcriber.Options) -> String { "" }
+    func transcribe(_ input: [Float], language: String, options: EngineOptions) -> String { "" }
     func resetPreview() {}
-    func preview(_ samples: [Float], prompt: String, language: String, cancelled: @escaping () -> Bool) -> String { "" }
+    func preview(_ samples: [Float], language: String, options: EngineOptions, cancelled: @escaping () -> Bool) -> String { "" }
     #endif
+}
+
+// MARK: - Опис рушія
+
+extension TinyASREngine {
+    static let id = "tinyasr"
+    static let name = "TinyASR"
+    static let summary = "Найлегший: 30–40 МБ. Часто пропускає вставні слова («ну», «типу»). Мову краще вибрати, а не лишати автовизначення."
+    static let options: [EngineOption] = [prompt, .livePreview, .warmUp]
+
+    static let prompt = EngineOption(
+        id: "prompt", title: "Підказка", note: "Рідкісні слова звідси модель упізнає охочіше.",
+        control: .text(placeholder: "Імена й терміни, які треба писати саме так"), legacyKey: "prompt")
+
+    static let modelPathKey = "tinyASRModelPath"
+
+    /// Пакет із мовою за замовчуванням
+    static var defaultModelPath: String {
+        (TinyASRPack.recommended(for: DictationLanguage.defaultCode).first ?? TinyASRPack.all[0]).path
+    }
+
+    static func installedModels() -> [String] { TinyASRPack.all.filter(\.isInstalled).map(\.path) }
+
+    static func title(forModel path: String) -> String {
+        TinyASRPack.pack(at: path)?.title ?? (path as NSString).lastPathComponent
+    }
+
+    static func supports(language: String, model path: String) -> Bool {
+        TinyASRPack.pack(at: path)?.supports(language) ?? true
+    }
+
+    static func installedModel(for language: String) -> String? {
+        TinyASRPack.recommended(for: language).first(where: \.isInstalled)?.path
+    }
+
+    static let catalog: ModelCatalog? = ModelCatalog(title: "Мовний пакет") { AnyView(TinyASRPackSheet(close: $0)) }
 }

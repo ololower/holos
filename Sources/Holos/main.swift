@@ -7,7 +7,7 @@ if Watchdog.isWatchdogProcess {
 }
 
 // Режим перевірки без інтерфейсу:
-// Holos --transcribe <аудіофайл> [--engine whisper|parakeet|tinyasr] [--model <шлях>] [--prompt <підказка>]
+// Holos --transcribe <аудіофайл> [--engine tinyasr|parakeet|whisper] [--model <шлях>] [--prompt <підказка>]
 //       [--language <код|auto>] [--warmup] [--no-fallback]
 if let i = CommandLine.arguments.firstIndex(of: "--transcribe"), i + 1 < CommandLine.arguments.count {
     func option(_ name: String) -> String? {
@@ -15,18 +15,18 @@ if let i = CommandLine.arguments.firstIndex(of: "--transcribe"), i + 1 < Command
         return CommandLine.arguments[j + 1]
     }
     let flags = Set(CommandLine.arguments)
-    let engine = SpeechEngineKind(rawValue: option("--engine") ?? "") ?? .whisper
+    let engine = SpeechEngines.named(option("--engine")) ?? SpeechEngines.standard
     exit(SelfTest.run(file: CommandLine.arguments[i + 1],
-                      engineKind: engine,
-                      modelPath: option("--model") ?? Settings.defaultModelPath(for: engine),
-                      prompt: option("--prompt") ?? "",
+                      engine: engine,
+                      modelPath: option("--model") ?? engine.defaultModelPath,
                       language: option("--language") ?? DictationLanguage.defaultCode,
-                      options: Transcriber.Options(noFallback: flags.contains("--no-fallback")),
+                      options: EngineOptions(toggles: [Transcriber.noFallback.id: flags.contains("--no-fallback")],
+                                             texts: ["prompt": option("--prompt") ?? ""]),
                       warmUp: flags.contains("--warmup")))
 }
 
 // Багато файлів однією моделлю — для замірів на журналі (scripts/journal/evaluate.py):
-// Holos --transcribe-batch <список шляхів> [--engine whisper|parakeet|tinyasr] [--model <шлях>] [--prompt <підказка>]
+// Holos --transcribe-batch <список шляхів> [--engine tinyasr|parakeet|whisper] [--model <шлях>] [--prompt <підказка>]
 //       [--language <код|auto>] [--no-fallback] [--tune "blankPenalty=1,padSeconds=0.3"]
 // --tune — параметри Parakeet (ParakeetEngine.Tuning); у застосунку завжди типові.
 if let i = CommandLine.arguments.firstIndex(of: "--transcribe-batch"), i + 1 < CommandLine.arguments.count {
@@ -34,7 +34,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--transcribe-batch"), i + 1 < C
         guard let j = CommandLine.arguments.firstIndex(of: name), j + 1 < CommandLine.arguments.count else { return nil }
         return CommandLine.arguments[j + 1]
     }
-    let engine = SpeechEngineKind(rawValue: option("--engine") ?? "") ?? .whisper
+    let engine = SpeechEngines.named(option("--engine")) ?? SpeechEngines.standard
     var tuning = ParakeetEngine.Tuning()
     if let text = option("--tune") {
         guard let parsed = ParakeetEngine.Tuning.parse(text) else {
@@ -44,11 +44,11 @@ if let i = CommandLine.arguments.firstIndex(of: "--transcribe-batch"), i + 1 < C
         tuning = parsed
     }
     exit(SelfTest.batch(list: CommandLine.arguments[i + 1],
-                        engineKind: engine,
-                        modelPath: option("--model") ?? Settings.defaultModelPath(for: engine),
-                        prompt: option("--prompt") ?? "",
+                        engine: engine,
+                        modelPath: option("--model") ?? engine.defaultModelPath,
                         language: option("--language") ?? DictationLanguage.defaultCode,
-                        options: Transcriber.Options(noFallback: CommandLine.arguments.contains("--no-fallback")),
+                        options: EngineOptions(toggles: [Transcriber.noFallback.id: CommandLine.arguments.contains("--no-fallback")],
+                                             texts: ["prompt": option("--prompt") ?? ""]),
                         tuning: tuning))
 }
 
@@ -59,10 +59,10 @@ if let i = CommandLine.arguments.firstIndex(of: "--preview-simulation"), i + 1 <
         guard let j = CommandLine.arguments.firstIndex(of: name), j + 1 < CommandLine.arguments.count else { return nil }
         return CommandLine.arguments[j + 1]
     }
-    let engine = SpeechEngineKind(rawValue: option("--engine") ?? "") ?? .parakeet
+    let engine = SpeechEngines.named(option("--engine")) ?? ParakeetEngine.self
     exit(SelfTest.previewSimulation(file: CommandLine.arguments[i + 1],
-                                    engineKind: engine,
-                                    modelPath: option("--model") ?? Settings.defaultModelPath(for: engine),
+                                    engine: engine,
+                                    modelPath: option("--model") ?? engine.defaultModelPath,
                                     language: option("--language") ?? DictationLanguage.defaultCode,
                                     step: option("--step").flatMap(Double.init) ?? 0.5))
 }

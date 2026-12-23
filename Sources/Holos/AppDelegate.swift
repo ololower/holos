@@ -9,11 +9,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let status = AppStatus.shared
     private let recorder = AudioRecorder()
     /// Усі рушії; завантажена модель — лише в одного (див. loadModel)
-    private let engines: [SpeechEngineKind: SpeechEngine] = [
-        .whisper: Transcriber(), .parakeet: ParakeetEngine(), .tinyasr: TinyASREngine(),
-    ]
+    private let engines = Dictionary(uniqueKeysWithValues: SpeechEngines.all.map { ($0.id, $0.init()) })
     /// Рушій, модель якого зараз завантажено чи вантажиться
-    private lazy var engine: SpeechEngine = engines[.whisper]!
+    private lazy var engine: SpeechEngine = engines[settings.engine.id]!
     private let journal = Journal()
     /// Лівий ⌥ був натиснутий, коли запис закінчився: перед вставкою дати поправити текст
     private var editRequested = false
@@ -23,8 +21,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var journalEntry: (entry: Journal.Entry, samples: [Float])?
     private let hotkey = HotkeyMonitor()
     private lazy var overlay = OverlayController()
-    /// Уся робота з whisper — лише в цій черзі
-    private let work = DispatchQueue(label: "holos.whisper", qos: .userInitiated)
+    /// Уся робота з моделями — лише в цій черзі
+    private let work = DispatchQueue(label: "holos.recognition", qos: .userInitiated)
 
     private var statusItem: NSStatusItem!
     private let stateMenuItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
@@ -36,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var permissionTimer: Timer?
     private var maxDurationTimer: Timer?
-    /// Текст під час диктування (Settings.livePreview): чернетка раз на `previewInterval`, поки йде запис
+    /// Текст під час диктування (EngineOption.livePreview): чернетка раз на `previewInterval`, поки йде запис
     private var previewTimer: Timer?
     private var previewInFlight = false
     /// Поточний запис показує текст — тоді й готовий текст видно в картці
@@ -105,24 +103,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         settings.$language.dropFirst().sink { [weak self] _ in
             DispatchQueue.main.async {
-                self?.settings.useTinyASRPackForLanguage()
+                self?.settings.useModelForLanguage()
                 self?.updateStatusItem()
             }
         }.store(in: &cancellables)
 
-        // Перезавантажуємо лише тоді, коли змінився рушій чи модель саме вибраного рушія
-        Publishers.CombineLatest4(settings.$engine, settings.$modelPath, settings.$parakeetModelPath, settings.$tinyASRModelPath)
-            .map { engine, whisperPath, parakeetPath, tinyASRPath -> String in
-                switch engine {
-                case .whisper: return "\(engine.rawValue):\(whisperPath)"
-                case .parakeet: return "\(engine.rawValue):\(parakeetPath)"
-                case .tinyasr: return "\(engine.rawValue):\(tinyASRPath)"
-                }
-            }
-            .removeDuplicates()
-            .dropFirst()
+        settings.activeModelChanges
             .debounce(for: .milliseconds(400), scheduler: RunLoop.main)
-            .sink { [weak self] _ in
+            .sink { [weak self] in
                 self?.loadModel()
                 self?.updateStatusItem()
             }
@@ -202,11 +190,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Модель вибраного рушія; моделі інших звільняються, щоб не тримати в пам'яті кілька
     private func loadModel() {
         status.model = .loading
-        let kind = settings.engine
+        let id = settings.engine.id
         let path = settings.activeModelPath
-        let warmUp = settings.warmUpModel
-        let active = engines[kind]!
-        let inactive = engines.filter { $0.key != kind }.values
+        let warmUp = settings.options(for: settings.engine).isOn(.warmUp)
+        let active = engines[id]!
+        let inactive = engines.filter { $0.key != id }.values
         engine = active
         work.async { [status] in
             inactive.forEach { $0.unload() }
@@ -215,7 +203,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 try active.load(path: path)
                 let seconds = Date().timeIntervalSince(start)
                 DispatchQueue.main.async { status.model = .ready(loadSeconds: seconds) }
-                Log.app.info("Модель \(kind.rawValue, privacy: .public) завантажено за \(seconds, format: .fixed(precision: 1)) с")
+                Log.app.info("Модель \(id, privacy: .public) завантажено за \(seconds, format: .fixed(precision: 1)) с")
             } catch {
                 DispatchQueue.main.async { status.model = .failed(error.localizedDescription) }
                 return
@@ -236,6 +224,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard case .ready = status.model else {
             hotkey.reset()
             NSSound.beep()
+            // Моделі немає — одразу показати, де її взяти
+            if case .failed = status.model { settingsWindow.show(.recognition) }
             return
         }
         lastError = nil
@@ -322,7 +312,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             showFailure("Мікрофон передає лише тишу")
             return
         }
-        guard Transcriber.rms(samples) >= silenceRMS else {
+        guard AudioRecorder.rms(samples) >= silenceRMS else {
             phase = .idle
             overlay.hide()
             return
@@ -330,17 +320,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         playSound("Pop")
         overlay.show(.transcribing)
 
-        let prompt = settings.prompt
         let language = settings.language
         let replacements = settings.replacements
-        let options = settings.transcriberOptions
+        let options = settings.options(for: settings.engine)
         let seconds = Double(samples.count) / AudioRecorder.sampleRate
         let started = Date()
         let keepJournal = settings.keepJournal
-        let engineName = settings.engine.rawValue
-        let modelName = InstalledModel.title(for: (settings.activeModelPath as NSString).lastPathComponent)
+        let engineName = settings.engine.id
+        let modelName = settings.engine.title(forModel: settings.activeModelPath)
         work.async { [weak self, engine] in
-            let raw = engine.transcribe(samples, prompt: prompt, language: language, options: options)
+            let raw = engine.transcribe(samples, language: language, options: options)
             let text = replacements.apply(to: raw)
             let recognizeSeconds = Date().timeIntervalSince(started)
             DispatchQueue.main.async {
@@ -427,24 +416,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     // MARK: - Текст під час диктування
 
-    /// Parakeet і TinyASR: whisper розпізнає надто повільно, щоб повторювати це двічі на секунду.
+    /// Лише для рушіїв, що встигають розпізнавати це двічі на секунду (LivePreviewEngine).
     /// Вставляється не чернетка, а розпізнане з усього запису, як і без цього режиму
     private func startPreview() {
-        let previewEngine = settings.livePreview ? engine as? LivePreviewEngine : nil
+        let options = settings.options(for: settings.engine)
+        let previewEngine = options.isOn(.livePreview) ? engine as? LivePreviewEngine : nil
         previewActive = previewEngine != nil
         overlay.model.beginRecording(liveMode: previewActive)
         guard let previewEngine else { return }
         previewCancel.reset()
         let language = settings.language
         let replacements = settings.replacements
-        let prompt = settings.prompt
         work.async { previewEngine.resetPreview() }
         previewTimer = Timer.scheduledTimer(withTimeInterval: previewInterval, repeats: true) { [weak self] _ in
-            self?.updatePreview(previewEngine, prompt: prompt, language: language, replacements: replacements)
+            self?.updatePreview(previewEngine, language: language, options: options, replacements: replacements)
         }
     }
 
-    private func updatePreview(_ engine: LivePreviewEngine, prompt: String, language: String, replacements: Replacements) {
+    private func updatePreview(_ engine: LivePreviewEngine, language: String, options: EngineOptions, replacements: Replacements) {
         guard phase == .recording, !previewInFlight else { return }
         let samples = recorder.snapshot()
         guard samples.count >= Int(AudioRecorder.sampleRate * 0.4) else { return }
@@ -453,7 +442,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let generation = cancel.generation
         work.async { [weak self] in
             let started = Date()
-            let raw = engine.preview(samples, prompt: prompt, language: language) { cancel.isCancelled(generation) }
+            let raw = engine.preview(samples, language: language, options: options) { cancel.isCancelled(generation) }
             let text = replacements.apply(to: raw)
             let seconds = Date().timeIntervalSince(started)
             DispatchQueue.main.async {
@@ -658,12 +647,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 symbol = "mic.slash"; text = "Запис не вдався: \(lastError)"
             } else if let notice {
                 text = notice
-            } else if settings.tinyASRLacksLanguage {
+            } else if settings.modelLacksLanguage {
                 symbol = "exclamationmark.triangle"
-                text = "У пакеті TinyASR немає цієї мови (\(DictationLanguage.name(for: settings.language))) — завантажте інший у налаштуваннях"
+                text = "Модель не знає цієї мови (\(DictationLanguage.name(for: settings.language))) — виберіть іншу в налаштуваннях"
             } else {
-                let engineNote = [.parakeet: " · Parakeet", .tinyasr: " · TinyASR"][settings.engine] ?? ""
-                text = "Готово — тримайте \(settings.triggerKey.shortTitle) і говоріть · \(DictationLanguage.name(for: settings.language))\(engineNote)"
+                text = "Готово — тримайте \(settings.triggerKey.shortTitle) і говоріть · \(DictationLanguage.name(for: settings.language)) · \(settings.engine.name)"
             }
         }
 

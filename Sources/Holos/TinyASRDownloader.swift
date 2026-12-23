@@ -2,7 +2,7 @@ import CryptoKit
 import Foundation
 
 /// Завантажує мовні пакети TinyASR із Hugging Face. Єдине місце в Holos, яке звертається до мережі,
-/// і лише після натискання «Завантажити». Кожен файл перевіряється за SHA-256.
+/// і лише після натискання «Завантажити» чи під час першого встановлення (build.sh). Кожен файл перевіряється за SHA-256.
 @MainActor
 final class TinyASRDownloader: ObservableObject {
     static let shared = TinyASRDownloader()

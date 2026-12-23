@@ -23,21 +23,15 @@ enum SelfTest {
 
     /// Багато файлів однією моделлю — для замірів на журналі диктувань. `list` — шляхи до аудіо, по одному
     /// на рядок. На кожен файл — рядок JSON {"file", "text", "seconds"} у stdout.
-    static func batch(list: String, engineKind: SpeechEngineKind, modelPath: String, prompt: String, language: String,
-                      options: Transcriber.Options, tuning: ParakeetEngine.Tuning) -> Int32 {
+    static func batch(list: String, engine type: SpeechEngine.Type, modelPath: String, language: String,
+                      options: EngineOptions, tuning: ParakeetEngine.Tuning) -> Int32 {
         guard let content = try? String(contentsOfFile: list, encoding: .utf8) else {
             FileHandle.standardError.write("Не вдалося прочитати список \(list)\n".data(using: .utf8)!)
             return 1
         }
         let files = content.split(whereSeparator: \.isNewline).map(String.init).filter { !$0.isEmpty }
-        let engine: SpeechEngine
-        if engineKind == .parakeet {
-            let parakeet = ParakeetEngine()
-            parakeet.tuning = tuning
-            engine = parakeet
-        } else {
-            engine = engineKind.makeEngine()
-        }
+        let engine = type.init()
+        (engine as? ParakeetEngine)?.tuning = tuning
         do {
             try engine.load(path: modelPath)
         } catch {
@@ -50,7 +44,7 @@ enum SelfTest {
             var seconds = 0.0
             if let samples = samples(from: file), !samples.isEmpty {
                 let start = Date()
-                text = engine.transcribe(samples, prompt: prompt, language: language, options: options)
+                text = engine.transcribe(samples, language: language, options: options)
                 seconds = Date().timeIntervalSince(start)
             }
             let row: [String: Any] = ["file": file, "text": text, "seconds": (seconds * 1000).rounded() / 1000]
@@ -65,13 +59,13 @@ enum SelfTest {
 
     /// Текст під час запису на готовому файлі: чернетка щоразу, коли «записано» ще `step` с, як у застосунку.
     /// Друкує час кожної чернетки й наприкінці — фінальний текст з усього запису
-    static func previewSimulation(file: String, engineKind: SpeechEngineKind, modelPath: String, language: String, step: Double) -> Int32 {
+    static func previewSimulation(file: String, engine type: SpeechEngine.Type, modelPath: String, language: String, step: Double) -> Int32 {
         guard let samples = samples(from: file), !samples.isEmpty else {
             print("Не вдалося прочитати \(file)")
             return 1
         }
-        guard let engine = engineKind.makeEngine() as? LivePreviewEngine else {
-            print("Рушій \(engineKind.rawValue) не показує текст під час диктування")
+        guard let engine = type.init() as? LivePreviewEngine else {
+            print("Рушій \(type.id) не показує текст під час диктування")
             return 1
         }
         do {
@@ -86,13 +80,13 @@ enum SelfTest {
         var times: [Double] = []
         for end in stride(from: stepSamples, through: samples.count, by: stepSamples) {
             let start = Date()
-            let text = engine.preview(Array(samples[..<end]), prompt: "", language: language) { false }
+            let text = engine.preview(Array(samples[..<end]), language: language, options: EngineOptions()) { false }
             let seconds = Date().timeIntervalSince(start)
             times.append(seconds)
             print(String(format: "%6.1f с  %4.0f мс  %@", Double(end) / AudioRecorder.sampleRate, seconds * 1000, text))
         }
         let start = Date()
-        let final = engine.transcribe(samples, prompt: "", language: language, options: Transcriber.Options())
+        let final = engine.transcribe(samples, language: language, options: EngineOptions())
         let finalSeconds = Date().timeIntervalSince(start)
         let sorted = times.sorted()
         print(String(format: "Чернеток: %d, середня %.0f мс, найдовша %.0f мс", times.count,
@@ -101,8 +95,8 @@ enum SelfTest {
         return 0
     }
 
-    static func run(file: String, engineKind: SpeechEngineKind = .whisper, modelPath: String, prompt: String, language: String,
-                    options: Transcriber.Options = Transcriber.Options(), warmUp: Bool = false) -> Int32 {
+    static func run(file: String, engine type: SpeechEngine.Type, modelPath: String, language: String,
+                    options: EngineOptions, warmUp: Bool = false) -> Int32 {
         let audioFile: AVAudioFile
         do {
             audioFile = try AVAudioFile(forReading: URL(fileURLWithPath: file))
@@ -128,7 +122,7 @@ enum SelfTest {
         let seconds = Double(samples.count) / AudioRecorder.sampleRate
         print(String(format: "Аудіо: %.1f с (%.0f Гц → 16000 Гц)", seconds, format.sampleRate))
 
-        let engine: SpeechEngine = engineKind.makeEngine()
+        let engine = type.init()
         let loadStart = Date()
         do {
             try engine.load(path: modelPath)
@@ -136,7 +130,7 @@ enum SelfTest {
             print(error.localizedDescription)
             return 1
         }
-        print(String(format: "Модель (%@) завантажено за %.2f с", engineKind.rawValue, Date().timeIntervalSince(loadStart)))
+        print(String(format: "Модель (%@) завантажено за %.2f с", type.id, Date().timeIntervalSince(loadStart)))
         if warmUp {
             let warmStart = Date()
             engine.warmUp()
@@ -144,11 +138,12 @@ enum SelfTest {
         }
 
         let whisper = engine as? Transcriber
+        let prompt = options.text(Transcriber.prompt)
         if let whisper, !prompt.isEmpty {
             print("Підказка: \(whisper.tokenCount(prompt)) токенів з \(Transcriber.maxPromptTokens)")
         }
         let start = Date()
-        let text = engine.transcribe(samples, prompt: prompt, language: language, options: options)
+        let text = engine.transcribe(samples, language: language, options: options)
         let detected = whisper != nil && language == DictationLanguage.auto ? ", визначено: \(whisper?.lastLanguage ?? "?")" : ""
         print(String(format: "Розпізнано за %.2f с (мова: %@%@):", Date().timeIntervalSince(start), language, detected))
         print(text)
@@ -221,7 +216,7 @@ enum SelfTest {
         }
         let recorded = samples ?? []
         print(String(format: "Записано: %.2f с з %.1f с, RMS %.4f",
-                     Double(recorded.count) / AudioRecorder.sampleRate, seconds, Transcriber.rms(recorded)))
+                     Double(recorded.count) / AudioRecorder.sampleRate, seconds, AudioRecorder.rms(recorded)))
         return recorded.isEmpty ? 2 : 0
     }
 
@@ -237,35 +232,38 @@ enum SelfTest {
         guard let window = controller.window else { return 1 }
         for tab in SettingsWindowController.Tab.allCases {
             controller.select(tab)
-            window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
-            window.orderFrontRegardless()
-            RunLoop.main.run(until: Date().addingTimeInterval(0.8))
-            // Разом із заголовком і панеллю вкладок
-            guard let frameView = window.contentView?.superview,
-                  let bitmap = frameView.bitmapImageRepForCachingDisplay(in: frameView.bounds)
-            else { return 1 }
-            frameView.cacheDisplay(in: frameView.bounds, to: bitmap)
-            let path = (directory as NSString).appendingPathComponent("settings-\(tab.rawValue).png")
-            guard let png = bitmap.representation(using: .png, properties: [:]),
-                  (try? png.write(to: URL(fileURLWithPath: path))) != nil
-            else { return 1 }
-            print("Збережено: \(path) (\(Int(window.frame.width))×\(Int(window.frame.height)))")
+            guard snapshot(window, to: directory, name: "settings-\(tab.rawValue)") else { return 1 }
         }
-        window.orderOut(nil)
-        guard TinyASREngine.isAvailable else { return 0 }
-        // Вибір пакета TinyASR відкривається поверх вкладки «Розпізнавання»
-        let sheet = NSWindow(contentViewController: NSHostingController(rootView: TinyASRPackSheet { }))
-        sheet.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
-        sheet.orderFrontRegardless()
-        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
-        guard let view = sheet.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return 1 }
-        view.cacheDisplay(in: view.bounds, to: bitmap)
-        let path = (directory as NSString).appendingPathComponent("settings-tinyasr-packs.png")
-        guard let png = bitmap.representation(using: .png, properties: [:]),
-              (try? png.write(to: URL(fileURLWithPath: path))) != nil else { return 1 }
-        print("Збережено: \(path)")
-        sheet.orderOut(nil)
+        // Справжнє вікно «Параметри моделі» — для вибраної моделі
+        guard let active = ModelSettingsWindowController.shared.window,
+              snapshot(active, to: directory, name: "model-window") else { return 1 }
+        // Вікно моделі — для кожного рушія, і каталог, якщо він є
+        for engine in SpeechEngines.available {
+            let model = NSWindow(contentViewController: NSHostingController(rootView: ModelSettingsView(engine: engine)))
+            model.title = engine.name
+            guard snapshot(model, to: directory, name: "model-\(engine.id)") else { return 1 }
+            guard let catalog = engine.catalog else { continue }
+            let window = NSWindow(contentViewController: NSHostingController(rootView: catalog.view {}))
+            guard snapshot(window, to: directory, name: "model-\(engine.id)-catalog") else { return 1 }
+        }
         return 0
+    }
+
+    /// Знімок вікна разом із заголовком; вікно на мить з'являється за межами екрана
+    @MainActor
+    private static func snapshot(_ window: NSWindow, to directory: String, name: String) -> Bool {
+        window.isReleasedWhenClosed = false
+        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        window.orderFrontRegardless()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.8))
+        defer { window.orderOut(nil) }
+        guard let view = window.contentView?.superview, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        let path = (directory as NSString).appendingPathComponent("\(name).png")
+        guard let png = bitmap.representation(using: .png, properties: [:]),
+              (try? png.write(to: URL(fileURLWithPath: path))) != nil else { return false }
+        print("Збережено: \(path) (\(Int(window.frame.width))×\(Int(window.frame.height)))")
+        return true
     }
 
     /// Анімація тексту під час диктування покадрово, 60 кадрів на секунду: PNG у `directory`, щоб зібрати

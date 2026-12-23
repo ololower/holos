@@ -1,6 +1,6 @@
 #!/bin/bash
 # Завантажує залежності збірки: whisper.cpp (xcframework), детектор мовлення Silero VAD і TinyASR.
-# TinyASR збирається з коду, тому потребує Rust; без нього Holos збереться без цього рушія.
+# TinyASR — типова модель; збирається з коду, тому потребує Rust. Без нього Holos збереться без цього рушія.
 # Версії зафіксовано, кожен файл перевіряється за SHA-256 з офіційних джерел.
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -58,7 +58,7 @@ if [[ -n "${HOLOS_WITHOUT_TINYASR:-}" ]]; then
 elif [[ -d Vendor/tinyasr.xcframework && "$(cat Vendor/tinyasr.version 2>/dev/null)" == "$TINYASR_COMMIT" ]]; then
     echo "✓ TinyASR ${TINYASR_COMMIT:0:7} уже є"
 elif ! command -v cargo >/dev/null; then
-    echo "– TinyASR пропущено: немає Rust. Щоб додати цей рушій, встановіть Rust (https://rustup.rs) і запустіть скрипт знову"
+    echo "– Типову модель TinyASR пропущено: немає Rust. Встановіть його (https://rustup.rs) і запустіть скрипт знову — або завантажте іншу модель: scripts/download-model.sh parakeet-ultra"
 else
     echo "Збираю TinyASR ${TINYASR_COMMIT:0:7}…"
     SRC="$TMP/tinyasr"

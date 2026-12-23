@@ -56,33 +56,6 @@ final class Settings: ObservableObject {
         supportDirectory.appendingPathComponent("models", isDirectory: true)
     }
 
-    /// Тека Core ML-моделі Parakeet: ultra, якщо завантажена (точніша), інакше v3
-    static var defaultParakeetModelPath: String {
-        let ultra = modelsDirectory.appendingPathComponent("parakeet-ultra-coreml").path
-        return FileManager.default.fileExists(atPath: ultra)
-            ? ultra
-            : modelsDirectory.appendingPathComponent("parakeet-tdt-0.6b-v3-coreml").path
-    }
-
-    /// Модель рушія, якщо в налаштуваннях не вибрано іншої
-    static func defaultModelPath(for engine: SpeechEngineKind) -> String {
-        switch engine {
-        case .whisper: return defaultModelPath
-        case .parakeet: return defaultParakeetModelPath
-        case .tinyasr: return defaultTinyASRModelPath
-        }
-    }
-
-    /// Пакет TinyASR із мовою за замовчуванням
-    static var defaultTinyASRModelPath: String {
-        (TinyASRPack.recommended(for: DictationLanguage.defaultCode).first ?? TinyASRPack.all[0]).path
-    }
-
-    static var defaultModelPath: String {
-        // Повна large-v3 помітно точніша для української, ніж turbo; turbo — удвічі швидша
-        modelsDirectory.appendingPathComponent("ggml-large-v3-q5_0.bin").path
-    }
-
     private let defaults = UserDefaults.standard
 
     @Published var triggerKey: TriggerKey {
@@ -124,25 +97,6 @@ final class Settings: ObservableObject {
         didSet { defaults.set(handsFree, forKey: "handsFree") }
     }
 
-    /// Після завантаження моделі розпізнати секунду тиші, щоб перше диктування не було повільнішим
-    @Published var warmUpModel: Bool {
-        didSet { defaults.set(warmUpModel, forKey: "experimentalWarmUp") }
-    }
-
-    /// Whisper: без повторних спроб розпізнавання з вищою «температурою»
-    @Published var noFallback: Bool {
-        didSet { defaults.set(noFallback, forKey: "experimentalNoFallback") }
-    }
-
-    /// Parakeet і TinyASR: показувати текст, поки триває запис (експериментально)
-    @Published var livePreview: Bool {
-        didSet { defaults.set(livePreview, forKey: "experimentalLivePreview") }
-    }
-
-    var transcriberOptions: Transcriber.Options {
-        Transcriber.Options(noFallback: noFallback)
-    }
-
     /// Заміни після розпізнавання (див. Replacements)
     @Published var replacementRules: [ReplacementRule] {
         didSet { defaults.set(try? JSONEncoder().encode(replacementRules), forKey: "replacementRules") }
@@ -155,84 +109,76 @@ final class Settings: ObservableObject {
         didSet { defaults.set(restartAfterCrash, forKey: "restartAfterCrash") }
     }
 
-    /// Файл моделі whisper
-    @Published var modelPath: String {
-        didSet { defaults.set(modelPath, forKey: "modelPath") }
+    /// Рушій вибирається разом із моделлю (див. use) — окремого перемикача немає
+    @Published private(set) var engine: SpeechEngine.Type {
+        didSet { defaults.set(engine.id, forKey: "engine") }
     }
 
-    /// Рушій розпізнавання; Parakeet — експериментальний
-    @Published var engine: SpeechEngineKind {
-        didSet { defaults.set(engine.rawValue, forKey: "engine") }
-    }
+    /// Вибрана модель кожного рушія: id рушія → шлях
+    @Published private var modelPaths: [String: String]
 
-    @Published var parakeetModelPath: String {
-        didSet { defaults.set(parakeetModelPath, forKey: "parakeetModelPath") }
-    }
+    /// Опції кожного рушія: id рушія → значення
+    @Published private var engineOptions: [String: EngineOptions]
 
-    /// Мовний пакет TinyASR
-    @Published var tinyASRModelPath: String {
-        didSet { defaults.set(tinyASRModelPath, forKey: "tinyASRModelPath") }
+    func modelPath(for engine: SpeechEngine.Type) -> String {
+        modelPaths[engine.id] ?? engine.defaultModelPath
     }
 
     /// Модель рушія, який зараз вибрано
-    var activeModelPath: String {
-        switch engine {
-        case .whisper: return modelPath
-        case .parakeet: return parakeetModelPath
-        case .tinyasr: return tinyASRModelPath
-        }
+    var activeModelPath: String { modelPath(for: engine) }
+
+    /// Змінився рушій або модель саме вибраного рушія. Не для кожної зміни налаштувань, а лише тоді,
+    /// коли модель треба завантажити знову
+    var activeModelChanges: AnyPublisher<Void, Never> {
+        $engine.combineLatest($modelPaths)
+            .map { engine, paths in "\(engine.id):\(paths[engine.id] ?? engine.defaultModelPath)" }
+            .removeDuplicates()
+            .dropFirst()
+            .map { _ in }
+            .eraseToAnyPublisher()
     }
 
-    /// Вибрано пакет TinyASR, у якому немає мови диктування
-    var tinyASRLacksLanguage: Bool {
-        guard engine == .tinyasr, language != DictationLanguage.auto,
-              let pack = TinyASRPack.pack(at: tinyASRModelPath) else { return false }
-        return !pack.supports(language)
+    func options(for engine: SpeechEngine.Type) -> EngineOptions {
+        engineOptions[engine.id] ?? EngineOptions()
     }
 
-    /// Мову змінили на ту, якої немає у вибраному пакеті TinyASR, — беремо завантажений пакет, де вона є
-    func useTinyASRPackForLanguage() {
-        guard tinyASRLacksLanguage,
-              let pack = TinyASRPack.recommended(for: language).first(where: \.isInstalled) else { return }
-        tinyASRModelPath = pack.path
+    func setOptions(_ options: EngineOptions, for engine: SpeechEngine.Type) {
+        engineOptions[engine.id] = options
+        options.save(for: engine, to: defaults)
+    }
+
+    /// Вибрана модель не знає мови диктування
+    var modelLacksLanguage: Bool {
+        language != DictationLanguage.auto && !engine.supports(language: language, model: activeModelPath)
+    }
+
+    /// Мову змінили на ту, якої вибрана модель не знає, — беремо завантажену модель того самого рушія, де вона є
+    func useModelForLanguage() {
+        guard modelLacksLanguage, let path = engine.installedModel(for: language) else { return }
+        use(path, engine: engine)
     }
 
     /// Вибір моделі сам перемикає рушій
-    func use(_ path: String, engine: SpeechEngineKind) {
-        switch engine {
-        case .whisper: modelPath = path
-        case .parakeet: parakeetModelPath = path
-        case .tinyasr: tinyASRModelPath = path
-        }
+    func use(_ path: String, engine: SpeechEngine.Type) {
+        modelPaths[engine.id] = path
+        defaults.set(path, forKey: engine.modelPathKey)
         self.engine = engine
     }
 
     /// Вибраної моделі на диску немає, а інша встановлена — беремо її: спершу того самого рушія.
-    /// Так працює будь-яка завантажена модель, наприклад лише Parakeet, хоча за замовчуванням стоїть whisper.
+    /// Так працює будь-яка завантажена модель, навіть коли за замовчуванням стоїть інша.
     /// Повертає модель, на яку перемкнулися.
     @discardableResult
     func useInstalledModelIfMissing() -> InstalledModel? {
-        let path = activeModelPath
-        let exists: Bool
-        switch engine {
-        case .whisper: exists = FileManager.default.fileExists(atPath: path)
-        case .parakeet: exists = ParakeetEngine.isModelDirectory(path)
-        case .tinyasr: exists = TinyASREngine.isAvailable && TinyASREngine.isModelFile(path)
-        }
-        guard !exists else { return nil }
+        guard !(engine.isAvailable && engine.isModel(activeModelPath)) else { return nil }
         let installed = InstalledModel.scan()
-        func best(_ kind: SpeechEngineKind) -> InstalledModel? {
-            let models = installed.filter { $0.engine == kind }
-            return models.first { $0.path == Settings.defaultModelPath(for: kind) } ?? models.first
+        func best(_ engine: SpeechEngine.Type) -> InstalledModel? {
+            let models = installed.filter { $0.engine == engine }
+            return models.first { $0.path == engine.defaultModelPath } ?? models.first
         }
-        guard let model = best(engine) ?? [.whisper, .parakeet, .tinyasr].lazy.compactMap(best).first else { return nil }
+        guard let model = ([engine] + SpeechEngines.available).lazy.compactMap(best).first else { return nil }
         use(model.path, engine: model.engine)
         return model
-    }
-
-    /// Підказка для whisper: імена, терміни, бажаний стиль
-    @Published var prompt: String {
-        didSet { defaults.set(prompt, forKey: "prompt") }
     }
 
     @Published var playSounds: Bool {
@@ -257,18 +203,16 @@ final class Settings: ObservableObject {
         microphoneUID = defaults.string(forKey: "microphoneUID") ?? ""
         microphoneName = defaults.string(forKey: "microphoneName") ?? ""
         microphoneGains = defaults.dictionary(forKey: "microphoneGains") as? [String: Double] ?? [:]
-        modelPath = defaults.string(forKey: "modelPath") ?? Settings.defaultModelPath
-        engine = SpeechEngineKind(rawValue: defaults.string(forKey: "engine") ?? "") ?? .whisper
-        parakeetModelPath = defaults.string(forKey: "parakeetModelPath") ?? Settings.defaultParakeetModelPath
-        tinyASRModelPath = defaults.string(forKey: "tinyASRModelPath") ?? Settings.defaultTinyASRModelPath
-        prompt = defaults.string(forKey: "prompt") ?? ""
+        // До 1.13 типовим був Whisper, і вибір не записувався: у кого він стоїть, той на ньому й лишається
+        engine = SpeechEngines.named(defaults.string(forKey: "engine"))
+            ?? (Transcriber.isModel(defaults.string(forKey: Transcriber.modelPathKey) ?? Transcriber.defaultModelPath)
+                ? Transcriber.self : SpeechEngines.standard)
+        modelPaths = [:]
+        engineOptions = [:]
         playSounds = defaults.object(forKey: "playSounds") as? Bool ?? true
         keepJournal = defaults.bool(forKey: "keepJournal")
         journalPath = defaults.string(forKey: "journalPath") ?? Journal.defaultDirectory.path
         handsFree = defaults.object(forKey: "handsFree") as? Bool ?? true
-        warmUpModel = defaults.bool(forKey: "experimentalWarmUp")
-        noFallback = defaults.bool(forKey: "experimentalNoFallback")
-        livePreview = defaults.bool(forKey: "experimentalLivePreview")
         // Налаштування, які прибрано
         for key in ["keepMicrophoneWarm", "experimentalFastLongPhrases", "correctionServer", "correctionModel",
                     "correctionEnabled", "correctionEndpoint"] {
@@ -285,46 +229,14 @@ final class Settings: ObservableObject {
             defaults.removeObject(forKey: "replacements")
         }
         restartAfterCrash = defaults.object(forKey: "restartAfterCrash") as? Bool ?? true
+        for engine in SpeechEngines.all {
+            modelPaths[engine.id] = defaults.string(forKey: engine.modelPathKey)
+            engineOptions[engine.id] = EngineOptions.load(for: engine, from: defaults)
+        }
         // Для мікрофона, вибраного до появи microphoneName
         if microphoneName.isEmpty, !microphoneUID.isEmpty,
            let device = AudioDevices.inputs().first(where: { $0.uid == microphoneUID }) {
             microphoneName = device.name
-        }
-    }
-}
-
-/// Модель розпізнавання на диску — для списку на вкладці «Розпізнавання»
-struct InstalledModel: Identifiable, Hashable {
-    let path: String
-    let engine: SpeechEngineKind
-    let title: String
-
-    var id: String { path }
-
-    /// Файли ggml-*.bin (whisper), теки Core ML (Parakeet) і пакети TinyASR у теці моделей; недокачані (.part) пропускаються
-    static func scan() -> [InstalledModel] {
-        let directory = Settings.modelsDirectory
-        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
-        let tinyASR = TinyASREngine.isAvailable ? TinyASRPack.all.filter(\.isInstalled) : []
-        return names.sorted().compactMap { name -> InstalledModel? in
-            let path = directory.appendingPathComponent(name).path
-            if name.hasPrefix("ggml-") && name.hasSuffix(".bin") {
-                return InstalledModel(path: path, engine: .whisper, title: title(for: name))
-            }
-            if !name.hasSuffix(".part") && ParakeetEngine.isModelDirectory(path) {
-                return InstalledModel(path: path, engine: .parakeet, title: title(for: name))
-            }
-            return nil
-        } + tinyASR.map { InstalledModel(path: $0.path, engine: .tinyasr, title: $0.title) }
-    }
-
-    static func title(for name: String) -> String {
-        switch name {
-        case "ggml-large-v3-q5_0.bin": return "Whisper large-v3"
-        case "ggml-large-v3-turbo-q8_0.bin": return "Whisper large-v3 turbo"
-        case "parakeet-ultra-coreml": return "Parakeet ultra"
-        case "parakeet-tdt-0.6b-v3-coreml": return "Parakeet v3"
-        default: return TinyASRPack.pack(at: name)?.title ?? name
         }
     }
 }

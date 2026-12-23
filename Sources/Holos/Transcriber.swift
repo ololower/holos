@@ -19,12 +19,6 @@ final class Transcriber {
     static let beamSize = 5
     static let vadPaddingMs = 200
 
-    /// Додаткові параметри (вкладка «Розпізнавання» → «Швидкість»)
-    struct Options {
-        /// Без повторних спроб: відповідь завжди швидка, але на поганому звуці текст може бути гіршим
-        var noFallback = false
-    }
-
     private var context: OpaquePointer?
 
     /// Типові «галюцинації» whisper на тиші й шумі — фрази із субтитрів, на яких він учився.
@@ -91,7 +85,7 @@ final class Transcriber {
     }
 
     /// `language` — код мови whisper або «auto» (тоді whisper визначає мову за першими 30 с)
-    func transcribe(_ input: [Float], prompt: String, language: String, options: Options = Options()) -> String {
+    func transcribe(_ input: [Float], language: String, options: EngineOptions) -> String {
         guard let context, !input.isEmpty else { return "" }
 
         // Трохи тиші в кінці, щоб whisper не обрізав останнє слово, і мінімум 1 с загалом
@@ -101,7 +95,7 @@ final class Transcriber {
 
         var params = whisper_full_default_params(WHISPER_SAMPLING_BEAM_SEARCH)
         params.beam_search.beam_size = Int32(Self.beamSize)
-        if options.noFallback {
+        if options.isOn(Self.noFallback) {
             // Лише одна спроба з температурою 0
             params.temperature_inc = 0
         }
@@ -132,7 +126,7 @@ final class Transcriber {
             params.vad_params = vad
         }
 
-        let trimmedPrompt = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedPrompt = options.text(Self.prompt).trimmingCharacters(in: .whitespacesAndNewlines)
         let initialPrompt = trimmedPrompt.isEmpty ? nil : strdup(trimmedPrompt)
         defer { free(initialPrompt) }
         params.initial_prompt = UnsafePointer(initialPrompt)
@@ -180,11 +174,40 @@ final class Transcriber {
         }
         return text
     }
+}
 
-    /// Середньоквадратична гучність — відсікає записи, де нічого не сказано
-    static func rms(_ samples: [Float]) -> Float {
-        guard !samples.isEmpty else { return 0 }
-        let sum = samples.reduce(Float(0)) { $0 + $1 * $1 }
-        return (sum / Float(samples.count)).squareRoot()
+// MARK: - Опис рушія
+
+extension Transcriber: SpeechEngine {
+    static let id = "whisper"
+    static let name = "Whisper"
+    static let summary = "100 мов, 1 ГБ. Найповільніший: до кількох секунд на фразу."
+    static let options = [prompt, .warmUp, noFallback]
+
+    static let prompt = EngineOption(
+        id: "prompt", title: "Підказка",
+        note: "Слова в потрібному написанні, з великої літери й крапкою в кінці — модель копіює і стиль.",
+        control: .text(placeholder: "Імена й терміни, які треба писати саме так"), legacyKey: "prompt")
+
+    static let noFallback = EngineOption(
+        id: "noFallback", title: "Без повторних спроб",
+        note: "Відповідь завжди швидка, але на поганому звуці текст може бути гіршим.",
+        control: .toggle(default: false), legacyKey: "experimentalNoFallback")
+
+    static let modelPathKey = "modelPath"
+
+    static var defaultModelPath: String {
+        // Повна large-v3 помітно точніша для української, ніж turbo; turbo — удвічі швидша
+        Settings.modelsDirectory.appendingPathComponent("ggml-large-v3-q5_0.bin").path
+    }
+
+    static func isModel(_ path: String) -> Bool {
+        (path as NSString).pathExtension == "bin" && FileManager.default.fileExists(atPath: path)
+    }
+
+    static func title(forModel path: String) -> String {
+        let name = (path as NSString).lastPathComponent
+        return ["ggml-large-v3-q5_0.bin": "Whisper large-v3",
+                "ggml-large-v3-turbo-q8_0.bin": "Whisper large-v3 turbo"][name] ?? name
     }
 }

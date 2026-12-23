@@ -113,6 +113,13 @@ final class AudioRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegat
         }
     }
 
+    /// Середньоквадратична гучність — відсікає записи, де нічого не сказано
+    static func rms(_ samples: [Float]) -> Float {
+        guard !samples.isEmpty else { return 0 }
+        let sum = samples.reduce(Float(0)) { $0 + $1 * $1 }
+        return (sum / Float(samples.count)).squareRoot()
+    }
+
     /// Зупиняє запис і віддає записані семпли в головний потік
     func stop(_ completion: @escaping ([Float]) -> Void) {
         isRecording = false
@@ -184,7 +191,7 @@ final class AudioRecorder: NSObject, AVCaptureAudioDataOutputSampleBufferDelegat
             receivedAudio = true
             return true
         }
-        if collecting { onLevel?(Transcriber.rms(chunk)) }
+        if collecting { onLevel?(Self.rms(chunk)) }
     }
 
     /// Порція із сесії як 16 кГц моно. Зазвичай вона вже в цьому форматі (див. audioSettings),

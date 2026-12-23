@@ -15,7 +15,7 @@ enum ParakeetError: LocalizedError {
     }
 }
 
-/// Експериментальний рушій: NVIDIA Parakeet TDT 0.6B v3 або донавчена на ній parakeet-ultra, у Core ML.
+/// Рушій NVIDIA Parakeet TDT 0.6B v3 або донавчена на ній parakeet-ultra, у Core ML.
 ///
 /// Формат моделей — як у FluidAudio (FluidInference на Hugging Face): Preprocessor (мел-спектрограма) →
 /// Encoder (фіксоване вікно 15 с → 188 кадрів по 80 мс) → TDT-декодування (Decoder + JointDecisionv3).
@@ -37,8 +37,27 @@ final class ParakeetEngine: LivePreviewEngine {
     static let requiredFiles = ["Preprocessor.mlmodelc", "Encoder.mlmodelc", "Decoder.mlmodelc",
                                 "JointDecisionv3.mlmodelc", "parakeet_vocab.json"]
 
+    static let id = "parakeet"
+    static let name = "Parakeet"
+    static let summary = "Найточніший для української, 0,6 ГБ. Мову визначає сам; для термінів є «Заміни»."
+    static let options: [EngineOption] = [.livePreview, .warmUp]
+    static let modelPathKey = "parakeetModelPath"
+
+    /// ultra, якщо завантажена (точніша), інакше v3
+    static var defaultModelPath: String {
+        let ultra = Settings.modelsDirectory.appendingPathComponent("parakeet-ultra-coreml").path
+        return FileManager.default.fileExists(atPath: ultra)
+            ? ultra
+            : Settings.modelsDirectory.appendingPathComponent("parakeet-tdt-0.6b-v3-coreml").path
+    }
+
+    static func title(forModel path: String) -> String {
+        let name = (path as NSString).lastPathComponent
+        return ["parakeet-ultra-coreml": "Parakeet ultra", "parakeet-tdt-0.6b-v3-coreml": "Parakeet v3"][name] ?? name
+    }
+
     /// Тека містить усе потрібне для рушія
-    static func isModelDirectory(_ path: String) -> Bool {
+    static func isModel(_ path: String) -> Bool {
         requiredFiles.allSatisfy { FileManager.default.fileExists(atPath: (path as NSString).appendingPathComponent($0)) }
     }
 
@@ -128,10 +147,10 @@ final class ParakeetEngine: LivePreviewEngine {
     }
 
     func warmUp() {
-        _ = transcribe([Float](repeating: 0, count: Self.sampleRate), prompt: "", language: "auto", options: Transcriber.Options())
+        _ = transcribe([Float](repeating: 0, count: Self.sampleRate), language: "auto", options: EngineOptions())
     }
 
-    func transcribe(_ input: [Float], prompt: String, language: String, options: Transcriber.Options) -> String {
+    func transcribe(_ input: [Float], language: String, options: EngineOptions) -> String {
         guard preprocessor != nil, !input.isEmpty else { return "" }
         let bias = LanguageBias(language: language, tuning: tuning)
         var samples = input
@@ -176,7 +195,7 @@ final class ParakeetEngine: LivePreviewEngine {
     /// без свого письма просто не показується. Вставляється не чернетка, а transcribe з усього запису
     /// `cancelled` перевіряється на кожному кадрі: запис завершився — чернетка вже не потрібна й не має
     /// затримувати фінальне розпізнавання в тій самій черзі
-    func preview(_ samples: [Float], prompt: String, language: String, cancelled: @escaping () -> Bool) -> String {
+    func preview(_ samples: [Float], language: String, options: EngineOptions, cancelled: @escaping () -> Bool) -> String {
         guard preprocessor != nil, !samples.isEmpty else { return "" }
         let bias = LanguageBias(language: language, tuning: tuning)
         do {

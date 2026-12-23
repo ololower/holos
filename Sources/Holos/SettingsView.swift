@@ -1,16 +1,16 @@
 import AppKit
 import ServiceManagement
 import SwiftUI
-import UniformTypeIdentifiers
 
 // Вкладки вікна налаштувань (див. SettingsWindowController). Кожна — звичайна згрупована форма,
 // як у Системних параметрах: пояснення — у підписах під розділами й під перемикачами.
-// Показуємо лише те, що стосується вибраного: дозволи — коли їх бракує, налаштування whisper — коли вибрано whisper.
+// Показуємо лише те, що стосується вибраного: дозволи — коли їх бракує.
+// Усе, що належить моделі, — не тут, а в ModelSettingsView.
 
-private let paneWidth: CGFloat = 520
+let paneWidth: CGFloat = 520
 
 /// Перемикач із поясненням під назвою — як у Системних параметрах
-private struct DescribedToggle: View {
+struct DescribedToggle: View {
     let title: String
     let description: String
     @Binding var isOn: Bool
@@ -26,7 +26,7 @@ private struct DescribedToggle: View {
 
 /// Підпис під розділом — дрібний сірий текст ліворуч, як у Системних параметрах
 /// (стандартний footer у згрупованій формі на macOS вирівнюється праворуч)
-private struct Footnote: View {
+struct Footnote: View {
     let text: String
     var warning = false
 
@@ -47,7 +47,7 @@ private struct Footnote: View {
 
 /// Багаторядкове поле з підказкою, коли порожнє. TextEditor, а не TextField з axis: .vertical —
 /// той у згрупованій формі малює текст жирним.
-private struct TextArea: View {
+struct TextArea: View {
     @Binding var text: String
     let placeholder: String
     let height: CGFloat
@@ -338,88 +338,40 @@ struct RecognitionPane: View {
     @ObservedObject private var status = AppStatus.shared
     @State private var models: [InstalledModel] = []
     @State private var journalCount = 0
-    @State private var choosingPack = false
 
-    /// Пункт списку моделей, який відкриває вибір пакета TinyASR
-    private static let choosePackTag = "tinyasr:choose"
+    /// Каталог моделей рушія, відкритий поверх вкладки
+    @State private var catalog: SpeechEngine.Type?
+
+    /// Останній пункт списку моделей: вибрати файл деінде
+    private static let otherTag = "other"
+    /// Пункт рушія, у якого ще немає жодної моделі, зате є каталог
+    private static func catalogTag(_ engine: SpeechEngine.Type) -> String { "catalog:\(engine.id)" }
+
     /// Хмара, з якою синхронізується тека журналу; nil — лише цей Mac
     @State private var journalCloud: String?
 
     var body: some View {
         Form {
             Section {
-                LabeledContent("Модель") {
-                    HStack {
-                        Picker("Модель", selection: modelSelection) {
-                            Section("Whisper") {
-                                ForEach(models.filter { $0.engine == .whisper }) { Text($0.title).tag($0.path) }
-                            }
-                            Section("Parakeet — експериментально") {
-                                ForEach(models.filter { $0.engine == .parakeet }) { Text($0.title).tag($0.path) }
-                            }
-                            if TinyASREngine.isAvailable {
-                                Section("TinyASR — експериментально") {
-                                    ForEach(models.filter { $0.engine == .tinyasr }) { Text($0.title).tag($0.path) }
-                                    Text(models.contains { $0.engine == .tinyasr } ? "TinyASR: інший пакет…" : "TinyASR: вибрати пакет…")
-                                        .tag(Self.choosePackTag)
-                                }
-                            }
-                            // Модель з іншого місця, вибрана через «Інша…»
-                            if !models.contains(where: { $0.path == settings.activeModelPath }) {
-                                Text(InstalledModel.title(for: (settings.activeModelPath as NSString).lastPathComponent)).tag(settings.activeModelPath)
-                            }
-                        }
-                        .labelsHidden()
-                        .fixedSize()
-                        Button("Інша…", action: chooseModel)
-                            .help("Файл ggml-*.bin (whisper) або тека моделі Parakeet з іншого місця")
+                LabeledContent("Модель") { modelPicker }
+                LabeledContent {
+                    if case .failed = status.model, settings.engine.catalog != nil {
+                        Button("Завантажити…") { catalog = settings.engine }
+                    } else {
+                        Button("Параметри…") { ModelSettingsWindowController.shared.show() }
                     }
+                } label: {
+                    modelStatus
                 }
-                LabeledContent("Стан") { modelStatus }
-                if settings.tinyASRLacksLanguage {
+                if settings.modelLacksLanguage {
                     LabeledContent {
-                        Button("Вибрати пакет…") { choosingPack = true }
+                        if settings.engine.catalog != nil {
+                            Button("Вибрати…") { catalog = settings.engine }
+                        }
                     } label: {
-                        Label("У пакеті немає мови «\(DictationLanguage.name(for: settings.language))»", systemImage: "exclamationmark.triangle.fill")
+                        Label("Модель не знає мови «\(DictationLanguage.name(for: settings.language))»", systemImage: "exclamationmark.triangle.fill")
                             .foregroundStyle(.orange)
                     }
-                }
-            } footer: {
-                Footnote(engineNote)
-            }
-
-            if settings.engine != .parakeet {
-                Section {
-                    TextArea(text: $settings.prompt, placeholder: "Імена й терміни, які треба писати саме так", height: 54)
-                } header: {
-                    Text("Підказка")
-                } footer: {
-                    Footnote(settings.engine == .tinyasr
-                             ? "Рідкісні слова звідси модель упізнає охочіше."
-                             : "Слова в потрібному написанні, з великої літери й крапкою в кінці — модель копіює і стиль.")
-                }
-            }
-
-            Section {
-                DescribedToggle(title: "Прогрівати модель після запуску",
-                                description: "Перше диктування після оновлення чи перезавантаження Mac не чекає на підготовку моделі.",
-                                isOn: $settings.warmUpModel)
-                if settings.engine == .whisper {
-                    DescribedToggle(title: "Без повторних спроб",
-                                    description: "Відповідь завжди швидка, але на поганому звуці текст може бути гіршим.",
-                                    isOn: $settings.noFallback)
-                }
-            } header: {
-                Text("Швидкість")
-            }
-
-            if settings.engine.supportsLivePreview {
-                Section {
-                    DescribedToggle(title: "Текст під час диктування",
-                                    description: "Над пігулкою видно слова, які модель уже почула. Вставляється все одно текст, розпізнаний з усього запису, тож точність та сама.",
-                                    isOn: $settings.livePreview)
-                } header: {
-                    Text("Експериментально")
                 }
             }
 
@@ -449,13 +401,16 @@ struct RecognitionPane: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: paneWidth, height: height)
+        .frame(width: paneWidth)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             models = InstalledModel.scan()
             refreshJournal()
         }
         .onChange(of: settings.activeModelPath) { _, _ in models = InstalledModel.scan() }
-        .sheet(isPresented: $choosingPack) { TinyASRPackSheet { choosingPack = false } }
+        .sheet(isPresented: Binding(get: { catalog != nil }, set: { if !$0 { catalog = nil } })) {
+            catalog?.catalog?.view { catalog = nil }
+        }
         .onChange(of: settings.journalPath) { _, _ in refreshJournal() }
     }
 
@@ -484,25 +439,32 @@ struct RecognitionPane: View {
         NSWorkspace.shared.open(settings.journalDirectory)
     }
 
-    private var engineNote: String {
-        switch settings.engine {
-        case .whisper: return "Ще моделі: scripts/download-model.sh turbo чи parakeet-ultra."
-        case .parakeet: return "Parakeet — експериментальний: у ~10 разів швидший, мову визначає сам, підказок не використовує."
-        case .tinyasr: return "TinyASR — експериментальний: малі мовні пакети, часто пропускає вставні слова («ну», «типу»). Мову краще вибрати, а не лишати автовизначення."
+    private var modelPicker: some View {
+        Picker("Модель", selection: modelSelection) {
+            // Перебираємо id, а не самі типи: на key path до метатипу компілятор падає
+            ForEach(SpeechEngines.available.map { $0.id }, id: \.self) { id in
+                if let engine = SpeechEngines.named(id) { modelSection(engine) }
+            }
+            // Модель з іншого місця, вибрана через «Інша…»
+            if !models.contains(where: { $0.path == settings.activeModelPath }) {
+                Text(settings.engine.title(forModel: settings.activeModelPath)).tag(settings.activeModelPath)
+            }
+            Divider()
+            Text("Інша…").tag(Self.otherTag)
         }
+        .labelsHidden()
+        .fixedSize()
     }
 
-    /// Виміряно на зібраному вікні: менше — низ форми обрізано, більше — порожнеча внизу
-    private var height: CGFloat {
-        let base: CGFloat
-        switch settings.engine {
-        case .whisper: base = 560
-        case .parakeet: base = 353
-        case .tinyasr: base = 520 + (settings.tinyASRLacksLanguage ? 40 : 0)
+    @ViewBuilder
+    private func modelSection(_ engine: SpeechEngine.Type) -> some View {
+        let installed = models.filter { $0.engine == engine }
+        if !installed.isEmpty || engine.catalog != nil {
+            Section(engine.name) {
+                ForEach(installed) { Text($0.title).tag($0.path) }
+                if installed.isEmpty { Text("\(engine.name): завантажити…").tag(Self.catalogTag(engine)) }
+            }
         }
-        // Розділ «Експериментально» з текстом під час диктування
-        let preview: CGFloat = settings.engine.supportsLivePreview ? 120 : 0
-        return base + preview + (settings.keepJournal ? 80 : 0) + (showsCloudWarning ? 50 : 0)
     }
 
     /// Вибір моделі сам перемикає рушій: окремого перемикача рушія немає
@@ -510,8 +472,13 @@ struct RecognitionPane: View {
         Binding(
             get: { settings.activeModelPath },
             set: { path in
-                if path == Self.choosePackTag {
-                    choosingPack = true
+                if path == Self.otherTag {
+                    // Спершу дати меню закритися
+                    DispatchQueue.main.async(execute: chooseModel)
+                    return
+                }
+                if let engine = SpeechEngines.available.first(where: { Self.catalogTag($0) == path }) {
+                    catalog = engine
                     return
                 }
                 guard let model = models.first(where: { $0.path == path }) else { return }
@@ -537,111 +504,21 @@ struct RecognitionPane: View {
 
     private func chooseModel() {
         let panel = NSOpenPanel()
-        panel.title = "Виберіть файл ggml-*.bin (whisper) або теку моделі Parakeet"
+        panel.title = "Виберіть файл або теку моделі"
         panel.directoryURL = Settings.modelsDirectory
         panel.allowsMultipleSelection = false
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
-        panel.allowedContentTypes = [UTType(filenameExtension: "bin") ?? .data, .folder]
         guard panel.runModal() == .OK, let url = panel.url else { return }
-        if ParakeetEngine.isModelDirectory(url.path) {
-            settings.use(url.path, engine: .parakeet)
-        } else if url.pathExtension == "bin" {
-            settings.use(url.path, engine: .whisper)
+        guard let engine = SpeechEngines.available.first(where: { $0.isModel(url.path) }) else {
+            let alert = NSAlert()
+            alert.messageText = "Це не модель розпізнавання"
+            alert.informativeText = "«\(url.lastPathComponent)» не підходить жодному з рушіїв: \(SpeechEngines.available.map { $0.name }.joined(separator: ", "))."
+            alert.runModal()
+            return
         }
+        settings.use(url.path, engine: engine)
         models = InstalledModel.scan()
-    }
-}
-
-// MARK: - Пакети TinyASR
-
-/// Другий крок після вибору TinyASR: який мовний пакет завантажити. Поки він завантажується,
-/// працює попередня модель; готовий пакет вибирається сам.
-struct TinyASRPackSheet: View {
-    let close: () -> Void
-    @ObservedObject private var settings = Settings.shared
-    @ObservedObject private var downloader = TinyASRDownloader.shared
-    @State private var search = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("Мовний пакет TinyASR").font(.headline)
-                Text("Кожен пакет — окрема модель для кількох мов. Завантажиться лише той, який виберете.")
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                TextField("Пошук", text: $search, prompt: Text("Знайти мову"))
-                    .textFieldStyle(.roundedBorder)
-                    .labelsHidden()
-            }
-            .padding([.horizontal, .top], 20)
-            List {
-                if !recommended.isEmpty {
-                    Section(settings.language == DictationLanguage.auto
-                            ? "Для ваших мов" : "Для мови «\(DictationLanguage.name(for: settings.language))»") {
-                        ForEach(recommended, content: row)
-                    }
-                }
-                if !others.isEmpty {
-                    Section("Інші мови") { ForEach(others, content: row) }
-                }
-            }
-            .overlay {
-                if recommended.isEmpty && others.isEmpty {
-                    Text("Такої мови в TinyASR немає").foregroundStyle(.secondary)
-                }
-            }
-            HStack {
-                if let failure = downloader.failure {
-                    Label(failure, systemImage: "xmark.octagon.fill").foregroundStyle(.red).lineLimit(2)
-                } else {
-                    Text("Завантажується з huggingface.co").font(.footnote).foregroundStyle(.secondary)
-                }
-                Spacer()
-                Button("Закрити", action: close).keyboardShortcut(.cancelAction)
-            }
-            .padding(16)
-        }
-        .frame(width: 480, height: 460)
-    }
-
-    private var recommended: [TinyASRPack] { TinyASRPack.recommended(for: settings.language).filter(matches) }
-
-    private var others: [TinyASRPack] {
-        let first = Set(TinyASRPack.recommended(for: settings.language))
-        return TinyASRPack.all.filter { !first.contains($0) && matches($0) }
-    }
-
-    private func matches(_ pack: TinyASRPack) -> Bool {
-        let query = search.trimmingCharacters(in: .whitespaces)
-        return query.isEmpty || pack.languageNames.contains { $0.localizedCaseInsensitiveContains(query) }
-    }
-
-    private func row(_ pack: TinyASRPack) -> some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(pack.languageNames.joined(separator: ", ")).fixedSize(horizontal: false, vertical: true)
-                Text("\(pack.bytes / 1_000_000) МБ").font(.footnote).foregroundStyle(.secondary)
-            }
-            Spacer(minLength: 12)
-            if downloader.active == pack {
-                ProgressView(value: downloader.progress).frame(width: 90)
-                Button("Скасувати") { downloader.cancel() }
-            } else if settings.engine == .tinyasr && settings.tinyASRModelPath == pack.path && pack.isInstalled {
-                Label("Вибрано", systemImage: "checkmark").foregroundStyle(.secondary)
-            } else if pack.isInstalled {
-                Button("Вибрати") { select(pack) }
-            } else {
-                Button("Завантажити") { downloader.start(pack) { select(pack) } }
-                    .disabled(downloader.active != nil)
-            }
-        }
-        .padding(.vertical, 3)
-    }
-
-    private func select(_ pack: TinyASRPack) {
-        settings.use(pack.path, engine: .tinyasr)
-        close()
     }
 }
 

@@ -30,13 +30,7 @@ final class SettingsWindowController: NSWindowController {
         guard let window else { return }
         if let tab { select(tab) }
         if !window.isVisible {
-            // Стандартний center() ставить вікно вище середини
-            let mouse = NSEvent.mouseLocation
-            if let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main {
-                let area = screen.visibleFrame
-                let size = window.frame.size
-                window.setFrameOrigin(NSPoint(x: (area.midX - size.width / 2).rounded(), y: (area.midY - size.height / 2).rounded()))
-            }
+            window.centerOnMouseScreen()
         }
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
@@ -85,13 +79,29 @@ private final class SettingsTabViewController: NSTabViewController {
     }
 
     private func fitWindow(to controller: NSViewController?) {
-        guard let window = view.window, let size = controller?.preferredContentSize, size != .zero else { return }
-        // Верхній край лишається на місці, як у системних налаштуваннях
-        let content = window.frameRect(forContentRect: NSRect(origin: .zero, size: size))
-        guard content.size != window.frame.size else { return }
-        var frame = window.frame
-        frame.origin.y += frame.height - content.height
-        frame.size = content.size
-        window.setFrame(frame, display: true, animate: window.isVisible)
+        view.window?.fit(controller)
+    }
+}
+
+extension NSWindow {
+    /// По центру екрана, на якому зараз курсор. Стандартний center() ставить вікно вище середини
+    func centerOnMouseScreen() {
+        let mouse = NSEvent.mouseLocation
+        guard let screen = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main else { return }
+        let area = screen.visibleFrame
+        setFrameOrigin(NSPoint(x: (area.midX - frame.width / 2).rounded(), y: (area.midY - frame.height / 2).rounded()))
+    }
+
+    func fitContent() { fit(contentViewController) }
+
+    /// Підганяє вікно під вміст; верхній край лишається на місці, як у системних налаштуваннях
+    func fit(_ controller: NSViewController?) {
+        guard let size = controller?.preferredContentSize, size != .zero else { return }
+        let content = frameRect(forContentRect: NSRect(origin: .zero, size: size))
+        guard content.size != frame.size else { return }
+        var target = frame
+        target.origin.y += target.height - content.height
+        target.size = content.size
+        setFrame(target, display: true, animate: isVisible)
     }
 }
