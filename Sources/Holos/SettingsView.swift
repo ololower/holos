@@ -148,6 +148,22 @@ struct GeneralPane: View {
             }
 
             Section {
+                LabeledContent("Під час диктування") {
+                    Text(settings.triggerKey == .rightOption
+                         ? "тримайте лівий ⌥, поки відпускаєте правий ⌥"
+                         : "тримайте ⌥, поки відпускаєте \(settings.triggerKey.shortTitle)")
+                        .foregroundStyle(.secondary)
+                }
+                LabeledContent("Останній текст") {
+                    Text("⌃⌥H").foregroundStyle(.secondary)
+                }
+            } header: {
+                Text("Поправити текст перед вставкою")
+            } footer: {
+                Footnote("Відкриється вікно з розпізнаним текстом і списком замін, що спрацюють. ↵ — вставити, ⌥↵ — новий рядок, esc — скасувати. Якщо змінено одне слово, його можна додати в заміни.")
+            }
+
+            Section {
                 Toggle("Запускати під час входу в систему", isOn: $launchAtLogin)
                     .toggleStyle(.switch)
                     .onChange(of: launchAtLogin) { _, enabled in setLaunchAtLogin(enabled) }
@@ -168,7 +184,7 @@ struct GeneralPane: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: paneWidth, height: needsPermissions ? 560 : 420)
+        .frame(width: paneWidth, height: needsPermissions ? 690 : 550)
     }
 
     private var needsPermissions: Bool {
@@ -326,6 +342,8 @@ struct RecognitionPane: View {
 
     /// Пункт списку моделей, який відкриває вибір пакета TinyASR
     private static let choosePackTag = "tinyasr:choose"
+    /// Хмара, з якою синхронізується тека журналу; nil — лише цей Mac
+    @State private var journalCloud: String?
 
     var body: some View {
         Form {
@@ -424,18 +442,29 @@ struct RecognitionPane: View {
                         Button("Показати в Finder", action: showJournal)
                     }
                 }
+            } footer: {
+                if showsCloudWarning, let journalCloud {
+                    Footnote("Тека синхронізується з \(journalCloud): аудіо й тексти диктувань потраплять у хмару. Щоб вони лишалися лише на цьому Mac, виберіть іншу теку.", warning: true)
+                }
             }
         }
         .formStyle(.grouped)
         .frame(width: paneWidth, height: height)
         .onAppear {
             models = InstalledModel.scan()
-            journalCount = Journal.count(in: settings.journalDirectory)
+            refreshJournal()
         }
         .onChange(of: settings.activeModelPath) { _, _ in models = InstalledModel.scan() }
         .sheet(isPresented: $choosingPack) { TinyASRPackSheet { choosingPack = false } }
-        .onChange(of: settings.journalPath) { _, _ in journalCount = Journal.count(in: settings.journalDirectory) }
+        .onChange(of: settings.journalPath) { _, _ in refreshJournal() }
     }
+
+    private func refreshJournal() {
+        journalCount = Journal.count(in: settings.journalDirectory)
+        journalCloud = Journal.cloudService(for: settings.journalDirectory)
+    }
+
+    private var showsCloudWarning: Bool { settings.keepJournal && journalCloud != nil }
 
     private func chooseJournalFolder() {
         let panel = NSOpenPanel()
@@ -450,7 +479,8 @@ struct RecognitionPane: View {
     }
 
     private func showJournal() {
-        try? FileManager.default.createDirectory(at: settings.journalDirectory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: settings.journalDirectory, withIntermediateDirectories: true,
+                                                 attributes: Journal.ownerOnlyDirectory)
         NSWorkspace.shared.open(settings.journalDirectory)
     }
 
@@ -472,7 +502,7 @@ struct RecognitionPane: View {
         }
         // Розділ «Експериментально» з текстом під час диктування
         let preview: CGFloat = settings.engine.supportsLivePreview ? 120 : 0
-        return base + preview + (settings.keepJournal ? 80 : 0)
+        return base + preview + (settings.keepJournal ? 80 : 0) + (showsCloudWarning ? 50 : 0)
     }
 
     /// Вибір моделі сам перемикає рушій: окремого перемикача рушія немає
@@ -622,19 +652,27 @@ struct ReplacementsPane: View {
     @ObservedObject private var settings = Settings.shared
     @State private var selection = Set<ReplacementRule.ID>()
     @State private var sample = ""
+    /// Сортування за колонкою (клік по заголовку). Заміни діють зверху вниз, тож воно змінює й порядок застосування.
+    @State private var sortOrder: [KeyPathComparator<ReplacementRule>] = []
 
+    // Без Form: у згрупованій формі вкладений List чи Table не прокручується — SwiftUI вимикає йому
+    // прокрутку, і колесо миші гортає саму форму. Тож таблиця — єдине, що тут прокручується.
     var body: some View {
-        Form {
-            Section {
-                Table(settings.replacementRules, selection: $selection) {
-                    TableColumn("Модель пише") { rule in
+        ScrollViewReader { proxy in
+            VStack(alignment: .leading, spacing: 8) {
+                Table(settings.replacementRules, selection: $selection, sortOrder: $sortOrder) {
+                    TableColumn("Модель пише", value: \.from) { rule in
                         TextField("", text: binding(rule.id, \.from), prompt: Text("пі ейч пі шторм"))
                     }
-                    TableColumn("Замінити на") { rule in
+                    TableColumn("Замінити на", value: \.to) { rule in
                         TextField("", text: binding(rule.id, \.to), prompt: Text("прибрати"))
                     }
                 }
-                .frame(height: 210)
+                .tableStyle(.bordered(alternatesRowBackgrounds: true))
+                .onChange(of: sortOrder) { _, order in
+                    settings.replacementRules.sort(using: order)
+                }
+                .frame(height: 240)
                 .overlay {
                     if settings.replacementRules.isEmpty {
                         Text("Замін поки немає — натисніть +")
@@ -642,7 +680,7 @@ struct ReplacementsPane: View {
                     }
                 }
                 HStack(spacing: 12) {
-                    Button(action: add) { Image(systemName: "plus") }
+                    Button { add(scrollingWith: proxy) } label: { Image(systemName: "plus") }
                         .help("Додати заміну")
                     Button(action: removeSelected) { Image(systemName: "minus") }
                         .help("Видалити вибрані")
@@ -650,21 +688,38 @@ struct ReplacementsPane: View {
                     Spacer()
                 }
                 .buttonStyle(.borderless)
-            } footer: {
+                if hasDuplicates {
+                    HStack {
+                        Footnote("Є повтори в колонці «Модель пише»: діє лише перша заміна з такою фразою.", warning: true)
+                        Button("Прибрати повтори", action: removeDuplicates)
+                    }
+                }
                 Footnote("Holos замінює ці фрази в уже розпізнаному тексті. Регістр не важить, лише цілі слова; «*» — будь-яке закінчення («страйп*» — і «страйпі», і «страйпом»); порожнє «Замінити на» прибирає фразу.")
-            }
 
-            Section {
-                TextField("Перевірити", text: $sample, prompt: Text("відкрий пі ейч пі шторм"))
-                if !sample.isEmpty {
-                    LabeledContent("Вставиться") {
-                        Text(preview).textSelection(.enabled)
+                Divider().padding(.vertical, 6)
+
+                // Рядок «Вставиться» є завжди, щоб вікно не стрибало з першою літерою
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 8) {
+                    GridRow {
+                        Text("Перевірити")
+                        TextField("", text: $sample, prompt: Text("відкрий пі ейч пі шторм"))
+                    }
+                    GridRow {
+                        Text("Вставиться")
+                        // Не більше трьох рядків: інакше вікно росте з кожним рядком довгого тексту
+                        Text(sample.isEmpty ? "—" : preview)
+                            .lineLimit(3)
+                            .truncationMode(.middle)
+                            .help(preview)
+                            .textSelection(.enabled)
+                            .foregroundStyle(sample.isEmpty ? .secondary : .primary)
+                            .frame(maxWidth: .infinity, alignment: .leading)
                     }
                 }
             }
+            .padding(20)
+            .frame(width: paneWidth)
         }
-        .formStyle(.grouped)
-        .frame(width: paneWidth, height: 410)
     }
 
     private var preview: String {
@@ -672,10 +727,37 @@ struct ReplacementsPane: View {
         return result.isEmpty ? "(нічого — усе прибрано)" : result
     }
 
-    private func add() {
+    /// Нова заміна — внизу, і таблиця прокручується до неї. Одразу scrollTo не діє:
+    /// рядка в таблиці ще немає, тож чекаємо, поки вона оновиться.
+    private func add(scrollingWith proxy: ScrollViewProxy) {
         let rule = ReplacementRule(from: "", to: "")
         settings.replacementRules.append(rule)
         selection = [rule.id]
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
+            withAnimation { proxy.scrollTo(rule.id, anchor: .bottom) }
+        }
+    }
+
+    private static func normalized(_ rule: ReplacementRule) -> String {
+        rule.from.trimmingCharacters(in: .whitespaces).lowercased()
+    }
+
+    private var hasDuplicates: Bool {
+        var seen = Set<String>()
+        return settings.replacementRules.contains { rule in
+            let key = Self.normalized(rule)
+            return !key.isEmpty && !seen.insert(key).inserted
+        }
+    }
+
+    /// Лишає першу заміну з кожної фрази
+    private func removeDuplicates() {
+        var seen = Set<String>()
+        settings.replacementRules.removeAll { rule in
+            let key = Self.normalized(rule)
+            return !key.isEmpty && !seen.insert(key).inserted
+        }
+        selection = []
     }
 
     private func removeSelected() {

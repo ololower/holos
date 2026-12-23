@@ -15,6 +15,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Рушій, модель якого зараз завантажено чи вантажиться
     private lazy var engine: SpeechEngine = engines[.whisper]!
     private let journal = Journal()
+    private let editPanel = EditPanel()
+    /// Лівий ⌥ був натиснутий, коли запис закінчився: перед вставкою показати вікно редагування
+    private var editRequested = false
+    /// Останнє диктування для вікна редагування (⌃⌥H): що розпізнала модель і id у журналі
+    private var lastDictation: (raw: String, journalID: String?)?
     /// Диктування для журналу (Settings.keepJournal), поки текст розпізнається
     private var journalEntry: (entry: Journal.Entry, samples: [Float])?
     private let hotkey = HotkeyMonitor()
@@ -82,6 +87,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkey.onFinish = { [weak self] in self?.finishRecording() }
         hotkey.onCancel = { [weak self] in self?.cancelRecording() }
         hotkey.onHandsFree = { [weak self] in self?.enterHandsFree() }
+        hotkey.onEditLast = { [weak self] in self?.editLastDictation() }
         hotkey.start()
 
         settings.$handsFree.dropFirst().sink { [weak self] enabled in
@@ -290,6 +296,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard phase == .recording else { return }
         maxDurationTimer?.invalidate()
         stopPreview()
+        // 0x20 і 0x40 — біти лівого й правого ⌥ (NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK).
+        // Правий ⌥ може бути клавішею диктування — тоді рахується лише лівий.
+        let optionBits: UInt = settings.triggerKey == .rightOption ? 0x20 : 0x60
+        editRequested = hotkey.optionHeld || NSEvent.modifierFlags.rawValue & optionBits != 0
+        Log.dictation.info("Завершення запису, ⌥ для редагування: \(self.editRequested, privacy: .public)")
         let duration = Date().timeIntervalSince(recordingStartedAt)
         // Поки дописується хвіст і сесія віддає семпли, нового запису не починаємо
         phase = .transcribing
@@ -336,6 +347,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 Log.dictation.info("Розпізнано \(seconds, format: .fixed(precision: 1)) с аудіо за \(recognizeSeconds, format: .fixed(precision: 1)) с: \(text.count) символів")
+                if !raw.isEmpty { self.lastDictation = (raw, keepJournal ? Journal.id(for: started) : nil) }
                 if keepJournal {
                     let entry = Journal.Entry(id: Journal.id(for: started), date: started, audioSeconds: seconds,
                                               engine: engineName, model: modelName, language: language,
@@ -349,16 +361,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.overlay.hide()
                     return
                 }
-                self.deliver(text)
+                self.deliver(text, raw: raw)
             }
         }
     }
 
-    private func deliver(_ text: String) {
-        phase = .idle
+    private func deliver(_ text: String, raw: String) {
         remember(text)
-        TextInserter.insert(text)
-        saveJournal(inserted: text)
+        guard editRequested else {
+            phase = .idle
+            TextInserter.insert(text)
+            saveJournal(inserted: text)
+            showInserted(text)
+            return
+        }
+        editRequested = false
+        overlay.hide()
+        // Поки вікно відкрите, нового запису не починаємо: журнал і буфер тексту одні
+        edit(raw, journalID: lastDictation?.journalID) { [weak self] inserted in
+            self?.saveJournal(inserted: inserted)
+        }
+    }
+
+    /// ⌃⌥H: вікно редагування останнього диктування, результат — в активне поле
+    private func editLastDictation() {
+        guard phase == .idle, let last = lastDictation else { NSSound.beep(); return }
+        phase = .transcribing
+        edit(last.raw, journalID: last.journalID) { _ in }
+    }
+
+    /// Вікно редагування розпізнаного тексту. Після «Вставити» заміни застосовуються до виправленого тексту,
+    /// результат вставляється в програму, що була активна до вікна; `finished` отримує вставлений текст ("" — скасовано).
+    private func edit(_ raw: String, journalID: String?, finished: @escaping (String) -> Void) {
+        let target = NSWorkspace.shared.frontmostApplication
+        editPanel.show(raw, replacements: { [settings] in settings.replacements }) { [weak self] result in
+            guard let self else { return }
+            guard let result, !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                self.phase = .idle
+                finished("")
+                return
+            }
+            for rule in result.rules.reversed() {
+                self.settings.addRule(from: rule.from, to: rule.to)
+            }
+            let inserted = self.settings.replacements.apply(to: result.text.trimmingCharacters(in: .whitespacesAndNewlines))
+            if result.text != raw, let journalID {
+                self.journal.appendCorrection(id: journalID, text: result.text, in: self.settings.journalDirectory)
+            }
+            if !self.history.isEmpty { self.history[0] = inserted }
+            target?.activate()
+            // Дати системі повернути фокус у поле, перш ніж вставляти
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+                self.phase = .idle
+                TextInserter.insert(inserted)
+                finished(inserted)
+                self.showInserted(inserted)
+            }
+        }
+    }
+
+    private func showInserted(_ text: String) {
         // Картка показує вставлений текст: виправлені фінальним розпізнаванням літери перо переписує
         if previewActive { overlay.model.setLiveText(text, final: true) }
         overlay.show(.done)
@@ -635,8 +697,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func copyRecord(_ sender: NSMenuItem) {
         guard let text = sender.representedObject as? String else { return }
-        NSPasteboard.general.clearContents()
-        NSPasteboard.general.setString(text, forType: .string)
+        TextInserter.copy(text)
     }
 
     @objc private func insertRecord(_ sender: NSMenuItem) {
