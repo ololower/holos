@@ -310,6 +310,100 @@ enum SelfTest {
         return 0
     }
 
+    /// Правка перед вставкою на справжній панелі: кадри розгортання в `directory`, клавіші й повернення
+    /// клавіатури активній програмі. Кілька секунд клавіатура належить панелі.
+    @MainActor
+    static func checkEditing(to directory: String) -> Int32 {
+        let short = "Привіт, це перевірка правки перед вставкою"
+        let long = "Напиши там ще на сторінці коротку інструкцію і також зроби, щоб дизайн був в якомусь мінімалістичному стилі тієї адмінки, але типу гарний. Крім того, я би хотів ще додати три світлодіоди."
+        var failures = 0
+        func check(_ name: String, _ ok: Bool) {
+            print((ok ? "✓ " : "✗ ") + name)
+            if !ok { failures += 1 }
+        }
+        func wait(_ seconds: TimeInterval) {
+            // Події роздає NSApp, тож просто крутити RunLoop не досить
+            let end = Date().addingTimeInterval(seconds)
+            while let event = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+        }
+        func front() -> pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
+        func key(_ window: NSWindow, _ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) {
+            guard let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
+                                               timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                                               characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: code)
+            else { return }
+            NSApp.sendEvent(event)
+        }
+        func snapshot(_ window: NSWindow, _ name: String) {
+            guard let view = window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            try? bitmap.representation(using: .png, properties: [:])?
+                .write(to: URL(fileURLWithPath: (directory as NSString).appendingPathComponent(name + ".png")))
+        }
+
+        NSApp.finishLaunching()
+        for (name, live, text) in [("text", true, long), ("scroll", true, long + " " + long + " " + long), ("pill", false, short), ("hidden", false, short)] {
+            let overlay = OverlayController()
+            let known = Set(NSApp.windows.map(\.windowNumber))
+            overlay.model.beginRecording(liveMode: live)
+            if name != "hidden" {
+                overlay.show(.recording)
+                if live { overlay.model.setLiveText(String(text.dropLast(12))) }
+                wait(1)
+                overlay.show(.transcribing)
+                wait(0.6)
+            }
+            let before = front()
+            var result: String??
+            overlay.edit(text) { result = .some($0) }
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.level == .statusBar && ($0.isKeyWindow || !known.contains($0.windowNumber)) })
+            else { print("✗ \(name): панелі немає"); return 1 }
+            for frame in 0..<6 {
+                snapshot(window, "\(name)-\(frame)")
+                wait(0.07)
+            }
+            wait(1.8)
+            snapshot(window, "\(name)-ready")
+            if name == "scroll", let editor = overlay.model.editor {
+                check("\(name): видно кінець тексту", editor.hidden.above > 0 && editor.hidden.below < 1)
+                key(window, 126, "\u{F700}", [.command, .numericPad, .function])
+                wait(0.4)
+                snapshot(window, "\(name)-top")
+                check("\(name): ⌘↑ прокручує на початок", editor.hidden.above < 1 && editor.hidden.below > 0)
+                key(window, 125, "\u{F701}", [.command, .numericPad, .function])
+                wait(2)
+            }
+            check("\(name): клавіатура в панелі", window.isKeyWindow)
+            check("\(name): активна програма та сама", front() == before)
+            check("\(name): після появи не перемальовується", overlay.model.resting)
+            key(window, 7, "!")
+            key(window, 36, "\r", .option)
+            key(window, 7, "я")
+            check("\(name): набір і ⌥↵", overlay.model.editor?.text == text + "!\nя")
+            wait(0.8)
+            snapshot(window, "\(name)-typed")
+            if name == "hidden" {
+                key(window, 0, "a", .command)
+                key(window, 7, "к")
+                check("\(name): ⌘A працює", overlay.model.editor?.text == "к")
+                key(window, 53, "\u{1b}")
+                check("\(name): esc скасовує", result == .some(nil))
+                overlay.hide()
+            } else {
+                key(window, 36, "\r")
+                check("\(name): ↵ вставляє виправлене", result == .some(text + "!\nя"))
+                overlay.show(.done)
+                overlay.hide(after: 0.8)
+            }
+            check("\(name): клавіатуру повернуто", !window.isKeyWindow && front() == before)
+            wait(0.5)
+            snapshot(window, "\(name)-after")
+            wait(1.2)
+            check("\(name): капсула сховалася", !window.isVisible && overlay.model.editor == nil)
+        }
+        return failures == 0 ? 0 : 1
+    }
+
     /// Аркуш із ключовими кадрами пігулки: (підпис, фази, коли змінилася остання, гучність, момент кадру)
     @MainActor
     static func renderOverlay(to path: String) -> Int32 {

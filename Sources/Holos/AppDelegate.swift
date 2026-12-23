@@ -15,11 +15,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Рушій, модель якого зараз завантажено чи вантажиться
     private lazy var engine: SpeechEngine = engines[.whisper]!
     private let journal = Journal()
-    private let editPanel = EditPanel()
-    /// Лівий ⌥ був натиснутий, коли запис закінчився: перед вставкою показати вікно редагування
+    /// Лівий ⌥ був натиснутий, коли запис закінчився: перед вставкою дати поправити текст
     private var editRequested = false
-    /// Останнє диктування для вікна редагування (⌃⌥H): що розпізнала модель і id у журналі
-    private var lastDictation: (raw: String, journalID: String?)?
+    /// Останнє диктування для правки (⌃⌥H): текст і id у журналі
+    private var lastDictation: (text: String, journalID: String?)?
     /// Диктування для журналу (Settings.keepJournal), поки текст розпізнається
     private var journalEntry: (entry: Journal.Entry, samples: [Float])?
     private let hotkey = HotkeyMonitor()
@@ -347,7 +346,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 Log.dictation.info("Розпізнано \(seconds, format: .fixed(precision: 1)) с аудіо за \(recognizeSeconds, format: .fixed(precision: 1)) с: \(text.count) символів")
-                if !raw.isEmpty { self.lastDictation = (raw, keepJournal ? Journal.id(for: started) : nil) }
+                if !text.isEmpty { self.lastDictation = (text, keepJournal ? Journal.id(for: started) : nil) }
                 if keepJournal {
                     let entry = Journal.Entry(id: Journal.id(for: started), date: started, audioSeconds: seconds,
                                               engine: engineName, model: modelName, language: language,
@@ -361,12 +360,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     self.overlay.hide()
                     return
                 }
-                self.deliver(text, raw: raw)
+                self.deliver(text)
             }
         }
     }
 
-    private func deliver(_ text: String, raw: String) {
+    private func deliver(_ text: String) {
         remember(text)
         guard editRequested else {
             phase = .idle
@@ -376,46 +375,45 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         editRequested = false
-        overlay.hide()
-        // Поки вікно відкрите, нового запису не починаємо: журнал і буфер тексту одні
-        edit(raw, journalID: lastDictation?.journalID) { [weak self] inserted in
+        // Поки текст правлять, нового запису не починаємо: журнал і буфер тексту одні
+        edit(text, journalID: lastDictation?.journalID) { [weak self] inserted in
             self?.saveJournal(inserted: inserted)
         }
     }
 
-    /// ⌃⌥H: вікно редагування останнього диктування, результат — в активне поле
+    /// ⌃⌥H: правка останнього диктування, результат — в активне поле
     private func editLastDictation() {
         guard phase == .idle, let last = lastDictation else { NSSound.beep(); return }
         phase = .transcribing
-        edit(last.raw, journalID: last.journalID) { _ in }
+        edit(last.text, journalID: last.journalID) { _ in }
     }
 
-    /// Вікно редагування розпізнаного тексту. Після «Вставити» заміни застосовуються до виправленого тексту,
-    /// результат вставляється в програму, що була активна до вікна; `finished` отримує вставлений текст ("" — скасовано).
-    private func edit(_ raw: String, journalID: String?, finished: @escaping (String) -> Void) {
-        let target = NSWorkspace.shared.frontmostApplication
-        editPanel.show(raw, replacements: { [settings] in settings.replacements }) { [weak self] result in
+    /// Правка тексту (вже із замінами) просто в капсулі. Вставляється те, що в ній видно;
+    /// `finished` отримує вставлений текст ("" — скасовано).
+    private func edit(_ text: String, journalID: String?, finished: @escaping (String) -> Void) {
+        overlay.edit(text) { [weak self] result in
             guard let self else { return }
-            guard let result, !result.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            let edited = (result ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !edited.isEmpty else {
                 self.phase = .idle
+                self.overlay.hide()
                 finished("")
                 return
             }
-            for rule in result.rules.reversed() {
-                self.settings.addRule(from: rule.from, to: rule.to)
+            if edited != text {
+                if let journalID {
+                    self.journal.appendCorrection(id: journalID, text: edited, in: self.settings.journalDirectory)
+                }
+                self.lastDictation = (edited, journalID)
+                if let index = self.history.firstIndex(of: text) { self.history[index] = edited }
             }
-            let inserted = self.settings.replacements.apply(to: result.text.trimmingCharacters(in: .whitespacesAndNewlines))
-            if result.text != raw, let journalID {
-                self.journal.appendCorrection(id: journalID, text: result.text, in: self.settings.journalDirectory)
-            }
-            if !self.history.isEmpty { self.history[0] = inserted }
-            target?.activate()
-            // Дати системі повернути фокус у поле, перш ніж вставляти
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            self.overlay.show(.done)
+            self.overlay.hide(after: 0.8)
+            // Дати системі повернути клавіатуру в поле, перш ніж вставляти
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 self.phase = .idle
-                TextInserter.insert(inserted)
-                finished(inserted)
-                self.showInserted(inserted)
+                TextInserter.insert(edited)
+                finished(edited)
             }
         }
     }

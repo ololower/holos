@@ -139,4 +139,11 @@ editMenu.addItem(withTitle: "Вставити", action: #selector(NSText.paste(_
 editMenu.addItem(withTitle: "Вибрати все", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 editItem.submenu = editMenu
 app.mainMenu = mainMenu
+
+// Правка тексту в капсулі на справжній панелі: Holos --check-editing <тека для кадрів>
+if let i = CommandLine.arguments.firstIndex(of: "--check-editing"), i + 1 < CommandLine.arguments.count {
+    app.delegate = nil
+    exit(MainActor.assumeIsolated { SelfTest.checkEditing(to: CommandLine.arguments[i + 1]) })
+}
+
 app.run()

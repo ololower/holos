@@ -74,7 +74,7 @@ class Store:
 
     def entries(self):
         drafts = {row["id"]: row for row in read_jsonl(self.directory / "drafts.jsonl")}
-        # Виправлення з вікна редагування Holos: пізніше за ідентифікатором перемагає
+        # Виправлення перед вставкою в Holos: пізніше за ідентифікатором перемагає
         corrections = {row["id"]: row["corrected"] for row in read_jsonl(self.directory / "corrections.jsonl")}
         result = []
         for row in self.journal():

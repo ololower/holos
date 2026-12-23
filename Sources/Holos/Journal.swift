@@ -73,7 +73,7 @@ final class Journal {
         }
     }
 
-    /// Виправлення тексту користувачем (вікно редагування): рядок {id, corrected} у corrections.jsonl
+    /// Виправлення тексту користувачем (правка в капсулі): рядок {id, corrected} у corrections.jsonl
     func appendCorrection(id: String, text: String, in directory: URL) {
         queue.async {
             do {
