@@ -708,6 +708,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func clearHistory() {
         history.removeAll()
+        // Інакше ⌃⌥H і далі показував би очищений текст
+        lastDictation = nil
     }
 
     @objc private func toggleHandsFree() {

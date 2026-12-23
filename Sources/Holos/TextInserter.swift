@@ -31,18 +31,20 @@ enum TextInserter {
     private static let openers: Set<Character> = ["(", "[", "{", "«", "„", "/"]
 
     static func insert(_ text: String) {
-        paste(prepared(text, around: surroundings()))
+        paste(prepared(text, around: surroundings(), names: Settings.shared.replacements.names))
     }
 
     /// Текст, як він вставиться: перша літера за контекстом і пробіли навколо
-    static func prepared(_ text: String, around: Surroundings?) -> String {
-        spaced(recased(text, around: around), around: around)
+    /// `names` — назви, які лишаються з великої й усередині речення (Replacements.names)
+    static func prepared(_ text: String, around: Surroundings?, names: [String] = []) -> String {
+        spaced(recased(text, around: around, names: names), around: around)
     }
 
     /// З якої літери починати за текстом перед курсором. Після «.», «?», «!», «…» — з великої; після коми,
     /// двокрапки, слова чи пробілу всередині речення — з малої; на початку поля й рядка, після відкритої
-    /// дужки чи лапки нічого не міняємо: тоді лишається те, що написала модель.
+    /// дужки чи лапки, у новому пункті списку чи заголовку нічого не міняємо: тоді лишається те, що написала модель.
     static func casing(after window: String) -> Casing {
+        if window.contains(listMarker) { return .keep }
         let closers: Set<Character> = [")", "]", "}", "»", "\"", "”", "’"]
         let openers: Set<Character> = ["(", "[", "{", "«", "„", "“"]
         for character in window.reversed() {
@@ -54,9 +56,12 @@ enum TextInserter {
         return .keep
     }
 
+    /// Рядок, у якому перед курсором лише маркер: «- », «• », «1) », «2. », «# », «> », «- [ ] »
+    private static let listMarker = #/(?:^|\n)[ \t]*(?:[-*+•–—>]|#{1,6}|\d{1,3}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?$/#
+
     /// Змінює регістр першої літери: велика — завжди; мала — лише в «звичайному» слові з великою першою
-    /// літерою (PhpStorm, UAV, iPhone не чіпаємо)
-    static func recased(_ text: String, around: Surroundings?) -> String {
+    /// літерою (PhpStorm, UAV, iPhone не чіпаємо, як і назви з `names` та англійське «I»)
+    static func recased(_ text: String, around: Surroundings?, names: [String] = []) -> String {
         guard let around, let index = text.firstIndex(where: \.isLetter) else { return text }
         let word = text[index...].prefix { !$0.isWhitespace }
         switch casing(after: around.window) {
@@ -66,9 +71,19 @@ enum TextInserter {
             return text.replacingCharacters(in: index...index, with: text[index].uppercased())
         case .lower:
             let rest = word.dropFirst()
-            guard text[index].isUppercase, !rest.contains(where: \.isUppercase) else { return text }
+            guard text[index].isUppercase, !rest.contains(where: \.isUppercase),
+                  word.prefix(while: \.isLetter) != "I",
+                  !names.contains(where: { startsWithName(text[index...], $0) })
+            else { return text }
             return text.replacingCharacters(in: index...index, with: text[index].lowercased())
         }
+    }
+
+    /// Текст починається з назви, і вона не є шматком довшого слова
+    private static func startsWithName(_ text: Substring, _ name: String) -> Bool {
+        guard text.hasPrefix(name) else { return false }
+        guard let next = text.dropFirst(name.count).first else { return true }
+        return !next.isLetter && !next.isNumber
     }
 
     /// Пробіли навколо тексту за сусідніми символами: перед текстом — якщо курсор стоїть одразу після
@@ -81,7 +96,7 @@ enum TextInserter {
         return (leading ? " " : "") + text + (trailing ? " " : "")
     }
 
-    /// Читає з активного поля через Accessibility лише два символи — до і після курсора (виділення)
+    /// Читає з активного поля через Accessibility лише до 12 символів перед курсором (виділенням) і один після
     private static func surroundings() -> Surroundings? {
         let system = AXUIElementCreateSystemWide()
         AXUIElementSetMessagingTimeout(system, 0.2)

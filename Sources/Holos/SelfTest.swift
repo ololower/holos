@@ -173,7 +173,7 @@ enum SelfTest {
             : TextInserter.Surroundings(before: character(before.map { $0 == "край" ? $0 : String($0.suffix(1)) } ?? "край"),
                                         after: character(after ?? "край"),
                                         window: before == "край" ? "" : String((before ?? "").suffix(12)))
-        print("Вставиться: «\(TextInserter.prepared(replaced, around: around))»")
+        print("Вставиться: «\(TextInserter.prepared(replaced, around: around, names: replacements.names))»")
         return 0
     }
 

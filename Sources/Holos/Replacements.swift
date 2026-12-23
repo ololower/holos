@@ -46,6 +46,9 @@ struct Replacements {
         }
     }
 
+    /// Назви з колонки «Замінити на», написані з великої: Stripe, Claude Code
+    var names: [String] { rules.map(\.to).filter { $0.first?.isUppercase == true } }
+
     /// Правила, що спрацюють на тексті, у порядку застосування (для вікна редагування)
     func applied(to text: String) -> [ReplacementRule] {
         var result = text

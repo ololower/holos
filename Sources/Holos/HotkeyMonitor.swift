@@ -77,6 +77,12 @@ final class HotkeyMonitor {
     private func handle(_ event: NSEvent) {
         if event.type == .keyDown, event.keyCode == 4,
            event.modifierFlags.intersection([.control, .option, .command, .shift]) == [.control, .option] {
+            guard !event.isARepeat else { return }
+            // Клавіша диктування може бути частиною ⌃⌥H (правий ⌃ чи ⌥): вона вже почала запис — він не потрібен
+            switch state {
+            case .holding, .tapped: cancel()
+            default: break
+            }
             onEditLast?()
             return
         }
@@ -93,7 +99,9 @@ final class HotkeyMonitor {
         }
         // ⌥ — «поправити текст перед вставкою»: запису не скасовує (правий — якщо не він клавіша диктування)
         if event.keyCode == 58 || (event.keyCode == 61 && key != .rightOption) {
-            optionHeld = event.modifierFlags.contains(.option)
+            // Біти окремих клавіш: спільний .option лишається, поки тримають другий ⌥ — клавішу диктування
+            let bits: UInt = key == .rightOption ? 0x20 : 0x60
+            optionHeld = event.modifierFlags.rawValue & bits != 0
             return
         }
         guard event.keyCode == key.keyCode else {
