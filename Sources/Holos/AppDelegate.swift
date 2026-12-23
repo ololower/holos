@@ -280,7 +280,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastError = message
         phase = .idle
         // У капсулі режиму тексту видно й причину, а не лише хрестик
-        if overlay.model.liveMode { overlay.model.setLiveText(message) }
+        if overlay.model.liveMode { overlay.model.setLiveText(message, final: true) }
         overlay.show(.failed)
         overlay.hide(after: overlay.model.liveMode ? 2.2 : 1.5)
         NSSound.beep()
@@ -359,8 +359,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         remember(text)
         TextInserter.insert(text)
         saveJournal(inserted: text)
-        // Картка показує вставлений текст: виправлені фінальним розпізнаванням слова проявляються ще раз
-        if previewActive { overlay.model.setLiveText(text) }
+        // Картка показує вставлений текст: виправлені фінальним розпізнаванням літери перо переписує
+        if previewActive { overlay.model.setLiveText(text, final: true) }
         overlay.show(.done)
         overlay.hide(after: previewActive ? 1.1 : 0.7)
     }

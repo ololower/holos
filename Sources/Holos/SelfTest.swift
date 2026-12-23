@@ -266,6 +266,48 @@ enum SelfTest {
         return 0
     }
 
+    /// Анімація тексту під час диктування покадрово, 60 кадрів на секунду: PNG у `directory`, щоб зібрати
+    /// відео. `drafts` — файл, який друкує --preview-simulation: «секунда  час  текст» і фінал
+    @MainActor
+    static func renderLiveText(drafts: String, to directory: String) -> Int32 {
+        guard let content = try? String(contentsOfFile: drafts, encoding: .utf8) else { return 1 }
+        var steps: [(time: TimeInterval, text: String, final: Bool)] = []
+        for line in content.split(separator: "\n") {
+            if let match = line.firstMatch(of: #/^\s*([\d.]+) с\s+\d+ мс\s+(.*)$/#), let time = Double(match.1) {
+                steps.append((time, String(match.2), false))
+            } else if let match = line.firstMatch(of: #/^Фінал за \d+ мс: (.*)$/#) {
+                steps.append(((steps.last?.time ?? 0) + 0.8, String(match.1), true))
+            }
+        }
+        guard let end = steps.last?.time else { return 1 }
+        let model = OverlayModel()
+        model.beginRecording(liveMode: true)
+        model.set(.recording, at: 0)
+        var next = 0
+        for frame in 0..<Int((end + 1.1) * 60) {
+            let time = Double(frame) / 60
+            while next < steps.count, steps[next].time <= time {
+                let step = steps[next]
+                if step.final { model.set(.done, at: time) }
+                if !step.text.isEmpty { model.setLiveText(step.text, final: step.final, at: time) }
+                next += 1
+            }
+            if let last = steps.dropLast().last, model.phase == .recording, time > last.time + 0.4 { model.set(.transcribing, at: time) }
+            model.push(rms: 0.05, at: time)
+            let ok = autoreleasepool { () -> Bool in
+                let renderer = ImageRenderer(content: LiveTextCard(model: model, time: time)
+                    .frame(width: 500, height: 200, alignment: .bottom).padding(10).background(Color(white: 0.88)))
+                renderer.scale = 2
+                guard let image = renderer.cgImage,
+                      let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else { return false }
+                let path = (directory as NSString).appendingPathComponent(String(format: "%05d.png", frame))
+                return (try? png.write(to: URL(fileURLWithPath: path))) != nil
+            }
+            guard ok else { return 1 }
+        }
+        return 0
+    }
+
     /// Аркуш із ключовими кадрами пігулки: (підпис, фази, коли змінилася остання, гучність, момент кадру)
     @MainActor
     static func renderOverlay(to path: String) -> Int32 {
@@ -308,7 +350,7 @@ enum SelfTest {
             model.beginRecording(liveMode: true)
             phases.forEach { model.set($0, at: -10) }
             model.push(rms: 0.06, at: time)
-            drafts.forEach { model.setLiveText($0.0, at: $0.1) }
+            drafts.forEach { model.setLiveText($0.0, final: true, at: $0.1) }
             return (label, model, time)
         }
         let sheet = VStack(alignment: .leading, spacing: 14) {

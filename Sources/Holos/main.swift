@@ -112,6 +112,13 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-overlay"), i + 1 < Com
     exit(MainActor.assumeIsolated { SelfTest.renderOverlay(to: CommandLine.arguments[i + 1]) })
 }
 
+// Анімація тексту під час диктування покадрово: Holos --render-live-text <вивід --preview-simulation> <тека>
+if let i = CommandLine.arguments.firstIndex(of: "--render-live-text"), i + 2 < CommandLine.arguments.count {
+    exit(MainActor.assumeIsolated {
+        SelfTest.renderLiveText(drafts: CommandLine.arguments[i + 1], to: CommandLine.arguments[i + 2])
+    })
+}
+
 let app = NSApplication.shared
 let delegate = AppDelegate()
 app.delegate = delegate

@@ -21,63 +21,117 @@ final class OverlayModel: ObservableObject {
         phase = newPhase
     }
 
-    /// Текст під час диктування (Settings.livePreview). Кожне слово має своє місце в рядку, яке плавно
-    /// переїжджає, коли слова перед ним змінилися, і момент появи: нове проявляється, а те,
-    /// що лишилося з попередньої чернетки, стоїть спокійно
+    /// Текст під час диктування (Settings.livePreview). Його ніби пише невидиме перо: літери проступають
+    /// одна за одною, а те, що лишилося з попередньої чернетки, стоїть спокійно
     @Published private(set) var liveWords: [LiveWord] = []
     /// Запис з текстом: замість пігулки — одна капсула з індикатором ліворуч і текстом
     @Published private(set) var liveMode = false
-
-    /// Перед показом нового запису: текст попереднього стирається одразу, без анімації зникнення
-    func beginRecording(liveMode: Bool) {
-        setLiveText("")
-        self.liveMode = liveMode
-    }
-    /// Слова, яких у новій чернетці вже немає: тануть на своєму місці, поки там проявляється нове
+    /// Літери, яких у новій чернетці вже немає: папір вбирає їх на тому самому місці
     private(set) var fadingWords: [FadingWord] = []
     /// Висота тексту: плавно наздоганяє справжню — капсула росте вгору без ривків
     private(set) var liveHeight = Eased()
+    /// Коли з'явився перший текст — тоді гасне підказка «Слухаю…»
+    private(set) var firstTextAt: TimeInterval?
+    /// Попередня чернетка повністю — щоб упізнати слово, яке модель уже підтвердила
+    private var lastDraft: [String] = []
 
-    /// Слова переносяться по рядках завширшки з капсулу. Слово, що лишилося на своєму рядку, плавно
-    /// доїжджає на нове місце; що перейшло на інший рядок — тане там і проявляється тут, а не летить навскіс
-    func setLiveText(_ text: String, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
-        let words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+    /// Перед показом нового запису: текст попереднього стирається одразу, без анімації зникнення
+    func beginRecording(liveMode: Bool) {
+        clearLiveText()
+        self.liveMode = liveMode
+    }
+
+    private func clearLiveText() {
+        liveWords = []
+        fadingWords = []
+        liveHeight = Eased()
+        firstTextAt = nil
+        lastDraft = []
+    }
+
+    /// За скільки перо дописує нові літери: чернетку — приблизно до наступної (вони йдуть раз на 0,5 с),
+    /// тож пише майже без зупинок; остаточний текст — швидше, бо капсула скоро сховається
+    private static let draftWriting = 0.55
+    private static let finalWriting = 0.35
+    /// Повільніше за це на літеру перо не пише, хоч би як мало їх було
+    private static let slowestLetter = 0.05
+    /// Нове пишеться, коли старе на цьому місці (чи «Слухаю…») вже майже зникло
+    private static let rewriteDelay = 0.14
+
+    /// `final` — вставлений текст чи помилка: показується весь. Чернетка — без останнього слова, поки
+    /// наступна його не підтвердить: саме його модель найчастіше переписує.
+    func setLiveText(_ text: String, final: Bool = false, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
+        var words = text.split(whereSeparator: \.isWhitespace).map(String.init)
+        if !final { words = settled(words) }
         guard !words.isEmpty else {
-            liveWords = []
-            fadingWords = []
-            liveHeight = Eased()
+            if text.isEmpty { clearLiveText() }
             return
         }
-        let matches = LiveWord.matches(liveWords.map(\.text), words)
+        if firstTextAt == nil { firstTextAt = time }
+
+        let sources = LiveWord.sources(liveWords.map(\.text), words)
         let space = LiveTextCard.width(of: " ")
         let lineWidth = Double(LiveTextCard.textWidth)
+        var fading = fadingWords.filter { time - $0.removedAt < FadingWord.duration }
         var kept = Set<Int>()
         var result: [LiveWord] = []
         var x = 0.0
         var line = 0
-        for (j, word) in words.enumerated() {
-            let width = LiveTextCard.width(of: word)
+        for (j, text) in words.enumerated() {
+            let offsets = LiveTextCard.letterOffsets(of: text)
+            let width = offsets.last ?? 0
             if x > 0 && x + width > lineWidth {
                 line += 1
                 x = 0
             }
-            if let i = matches[j], liveWords[i].line == line {
-                var position = liveWords[i].position
-                position.move(to: x, at: time)
-                result.append(LiveWord(text: word, appearedAt: liveWords[i].appearedAt, position: position, line: line))
+            var word = LiveWord(text: text, offsets: offsets, position: Eased(x), line: line)
+            // Слово на своєму рядку плавно доїжджає на нове місце, а перо переписує лише змінені літери.
+            // Те, що перейшло на інший рядок, вбирається там і пишеться тут, а не летить навскіс
+            if let i = sources[j], liveWords[i].line == line {
+                let old = liveWords[i]
                 kept.insert(i)
-            } else {
-                result.append(LiveWord(text: word, appearedAt: time, position: Eased(x), line: line))
+                word.position = old.position
+                word.position.move(to: x, at: time)
+                let common = LiveWord.commonPrefix(old.text, text)
+                for k in 0..<common where old.writtenAt[k] <= time { word.writtenAt[k] = old.writtenAt[k] }
+                fading += FadingWord(old, from: common, at: time)
             }
+            result.append(word)
             x += width + space
         }
-        fadingWords = fadingWords.filter { time - $0.removedAt < FadingWord.duration }
-            + liveWords.indices.filter { !kept.contains($0) }.map {
-                FadingWord(text: liveWords[$0].text, x: liveWords[$0].position.value(at: time), line: liveWords[$0].line,
-                           opacity: liveWords[$0].opacity(at: time), removedAt: time)
+        for i in liveWords.indices where !kept.contains(i) { fading += FadingWord(liveWords[i], from: 0, at: time) }
+
+        // Ненаписане — у чергу до пера, зліва направо
+        let pending = result.reduce(0) { $0 + $1.writtenAt.filter { $0 == .infinity }.count }
+        if pending > 0 {
+            let pace = min(Self.slowestLetter, (final ? Self.finalWriting : Self.draftWriting) / Double(pending))
+            var next = time + (firstTextAt == time || fading.contains { $0.removedAt == time } ? Self.rewriteDelay : 0)
+            for j in result.indices {
+                for k in result[j].writtenAt.indices where result[j].writtenAt[k] == .infinity {
+                    result[j].writtenAt[k] = next
+                    next += pace
+                }
             }
+        }
+        fadingWords = fading
         liveWords = result
         liveHeight.move(to: Double(line + 1) * Double(LiveTextCard.lineHeight), at: time)
+    }
+
+    /// Чернетка без того, що модель, найімовірніше, ще змінить: без розділових знаків у самому кінці
+    /// й без останнього слова, якщо його не було в попередній чернетці й на його місці ще нічого не написано
+    private func settled(_ draft: [String]) -> [String] {
+        defer { lastDraft = draft }
+        guard let last = draft.last else { return [] }
+        var words = draft
+        let confirmed = LiveWord.matches(lastDraft, draft)[draft.count - 1] != nil
+        let bare = String(last.reversed().drop { $0.isPunctuation }.reversed())
+        if bare.isEmpty || (!confirmed && liveWords.count < draft.count) {
+            words.removeLast()
+        } else {
+            words[words.count - 1] = bare
+        }
+        return words
     }
 
     func push(rms: Float, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
@@ -95,18 +149,65 @@ final class OverlayModel: ObservableObject {
 
 struct LiveWord {
     let text: String
-    let appearedAt: TimeInterval
+    /// Лівий край кожної літери від початку слова й ширина всього слова наприкінці
+    let offsets: [Double]
+    /// Коли перо торкається кожної літери; `.infinity` — ще не в черзі
+    var writtenAt: [TimeInterval]
     /// Лівий край слова в рядку
     var position: Eased
     /// Номер рядка, з нуля згори
     let line: Int
 
-    static let appearDuration = 0.4
-    static let appearDelay = 0.1
+    /// Скільки проступає одна літера
+    static let inkDuration = 0.3
+    /// Скільки свіже чорнило ще трохи світиться
+    static let glowDuration = 0.7
 
-    func opacity(at time: TimeInterval) -> Double {
-        // Невелика затримка: слово, що зникає на цьому місці, встигає майже розтанути
-        smoothstep((time - appearedAt - Self.appearDelay) / Self.appearDuration)
+    init(text: String, offsets: [Double], position: Eased, line: Int) {
+        self.text = text
+        self.offsets = offsets
+        writtenAt = [TimeInterval](repeating: .infinity, count: offsets.count - 1)
+        self.position = position
+        self.line = line
+    }
+
+    /// Наскільки проступила літера, 0…1
+    func ink(_ letter: Int, at time: TimeInterval) -> Double {
+        smoothstep((time - writtenAt[letter]) / Self.inkDuration)
+    }
+
+    /// Світіння свіжого чорнила: спалахує разом із літерою й повільно висихає
+    func glow(_ letter: Int, at time: TimeInterval) -> Double {
+        ink(letter, at: time) * (1 - smoothstep((time - writtenAt[letter]) / Self.glowDuration))
+    }
+
+    /// Усе слово написано й висохло — його можна малювати цілим
+    func isDry(at time: TimeInterval) -> Bool {
+        writtenAt.allSatisfy { time - $0 >= Self.glowDuration }
+    }
+
+    /// Скільки перших літер збігаються; регістр не важить — «слово» → «Слово» не переписується
+    static func commonPrefix(_ a: String, _ b: String) -> Int {
+        zip(a, b).prefix { $0.lowercased() == $1.lowercased() }.count
+    }
+
+    /// Для кожного нового слова — старе, з якого воно вийшло: те саме (matches) або те, що стояло на цьому
+    /// місці між збігами й починається так само («залишатися» → «залишитись»)
+    static func sources(_ old: [String], _ new: [String]) -> [Int?] {
+        var result = matches(old, new)
+        var next = [Int](repeating: old.count, count: new.count)
+        for j in stride(from: new.count - 2, through: 0, by: -1) { next[j] = result[j + 1] ?? next[j + 1] }
+        var previous = -1
+        for j in new.indices {
+            if let i = result[j] {
+                previous = i
+            } else if previous + 1 < next[j] {
+                // Місце зайняте цим словом, навіть якщо воно зовсім інше
+                previous += 1
+                if commonPrefix(old[previous], new[j]) >= 2 { result[j] = previous }
+            }
+        }
+        return result
     }
 
     /// Для кожного слова нової чернетки — номер того самого слова в попередній (найдовша спільна
@@ -138,19 +239,38 @@ struct LiveWord {
     }
 }
 
-/// Слово, яке зникло з чернетки
+/// Літери, які зникли з чернетки: суцільний шматок слова, що вбирається в папір
 struct FadingWord {
     let text: String
+    let offsets: [Double]
+    let letters: Range<Int>
     let x: Double
     let line: Int
-    let opacity: Double
+    /// Наскільки кожна літера встигла проступити
+    let ink: [Double]
     let removedAt: TimeInterval
 
-    static let duration = 0.25
+    static let duration = 0.3
 
-    func opacity(at time: TimeInterval) -> Double {
-        opacity * (1 - smoothstep((time - removedAt) / Self.duration))
+    /// Літери слова від `first` і далі; nil — жодної з них ще не видно
+    init?(_ word: LiveWord, from first: Int, at time: TimeInterval) {
+        letters = first..<word.writtenAt.count
+        ink = letters.map { word.ink($0, at: time) }
+        guard ink.contains(where: { $0 > 0 }) else { return nil }
+        text = word.text
+        offsets = word.offsets
+        x = word.position.value(at: time)
+        line = word.line
+        removedAt = time
     }
+
+    func fade(at time: TimeInterval) -> Double {
+        smoothstep((time - removedAt) / Self.duration)
+    }
+}
+
+private func += (words: inout [FadingWord], word: FadingWord?) {
+    if let word { words.append(word) }
 }
 
 func smoothstep(_ value: Double) -> Double {
@@ -188,12 +308,14 @@ enum OverlayLayout {
     static let bottomInset: CGFloat = 22
 }
 
-/// Значення, що плавно переходить до нового: щокадру рахується від моменту зміни, без анімацій SwiftUI
+/// Значення, що плавно переходить до нового: щокадру рахується від моменту зміни, без анімацій SwiftUI.
+/// Пружина з критичним згасанням: рушає м'яко, не перелітає, а нова ціль посеред руху зберігає швидкість
 struct Eased {
     private var from: Double = 0
+    private var velocity: Double = 0
     private var to: Double = 0
     private var start: TimeInterval = 0
-    static let duration = 0.7
+    private static let stiffness = 9.0
 
     init(_ value: Double = 0) {
         from = value
@@ -204,14 +326,18 @@ struct Eased {
     var target: Double { to }
 
     func value(at time: TimeInterval) -> Double {
-        let t = min(1, max(0, (time - start) / Self.duration))
-        let eased = 1 - pow(1 - t, 3) // швидкий початок, м'яке гальмування
-        return from + (to - from) * eased
+        let t = max(0, time - start), distance = from - to
+        return to + (distance + (velocity + Self.stiffness * distance) * t) * exp(-Self.stiffness * t)
     }
 
-    /// Рух починається з того місця, де значення зараз, — нова чернетка посеред руху не дає ривка
+    private func velocity(at time: TimeInterval) -> Double {
+        let t = max(0, time - start)
+        return (velocity - Self.stiffness * (velocity + Self.stiffness * (from - to)) * t) * exp(-Self.stiffness * t)
+    }
+
     mutating func move(to target: Double, at time: TimeInterval) {
-        from = value(at: time)
+        guard target != to else { return }
+        (from, velocity) = (value(at: time), velocity(at: time))
         to = target
         start = time
     }
@@ -220,8 +346,8 @@ struct Eased {
 /// Капсула режиму тексту: ліворуч індикатор пігулки (точка запису, коло розпізнавання, галочка),
 /// праворуч усе, що вже почуто, з перенесенням рядків. Ширина стала, а висота плавно росте вгору
 /// з кожним новим рядком, до `maxLines`; далі старші рядки плавно піднімаються й згасають угорі.
-/// Індикатор лишається на останньому рядку — там, де була пігулка. Нове слово проявляється на своєму
-/// місці, змінене — тане й проявляється нове. Під час розпізнавання контуром біжить градієнт пігулки.
+/// Індикатор лишається на останньому рядку — там, де була пігулка. Літери проступають одна за
+/// одною, як чорнило в чарівному щоденнику, змінені — вбираються, і перо пише нові. Під час розпізнавання контуром біжить градієнт пігулки.
 struct LiveTextCard: View {
     let model: OverlayModel
     let time: TimeInterval
@@ -242,6 +368,18 @@ struct LiveTextCard: View {
     /// Ширина тексту одним рядком
     static func width(of text: String) -> Double {
         NSAttributedString(string: text, attributes: [.font: font]).size().width
+    }
+
+    /// Лівий край кожної літери й ширина слова — з урахуванням кернінгу
+    static func letterOffsets(of text: String) -> [Double] {
+        let typeset = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: [.font: font]))
+        var index = 0
+        var offsets = text.map { letter -> Double in
+            defer { index += letter.utf16.count }
+            return CTLineGetOffsetForStringIndex(typeset, index, nil)
+        }
+        offsets.append(width(of: text))
+        return offsets
     }
 
     var body: some View {
@@ -298,21 +436,60 @@ struct LiveTextCard: View {
     private func draw(_ context: GraphicsContext, size: CGSize, scroll: CGFloat) {
         // Поки текст уточнюється після запису — трохи тьмяніший
         let base = phaseValue { $0 == .transcribing ? 0.6 : 0.92 }
-        func word(_ text: String, x: CGFloat, line: Int, opacity: Double, white: Double = 0.97) {
+        func label(_ text: String, white: Double = 0.97) -> Text {
+            Text(text).font(Font(Self.font)).foregroundColor(Color(white: white))
+        }
+        /// Середина рядка; nil — рядка не видно
+        func middle(_ line: Int) -> CGFloat? {
             let y = (CGFloat(line) + 0.5) * Self.lineHeight - scroll
-            guard opacity > 0.005, y > -Self.lineHeight, y < size.height + Self.lineHeight else { return }
-            let label = Text(text).font(Font(Self.font)).foregroundColor(Color(white: white).opacity(opacity))
-            context.draw(label, at: CGPoint(x: x, y: y), anchor: .leading)
+            return y > -Self.lineHeight && y < size.height + Self.lineHeight ? y : nil
         }
-        // Поки нічого не почуто — тьмяна підказка; зникає, коли проявляється перше слово
-        let shown = model.liveWords.first?.opacity(at: time) ?? 0
+        /// Одна літера слова: малюється все слово, обрізане по її краях, — тож вона стоїть точно там,
+        /// де й у цілому слові, і не здригається, коли слово дописано
+        func letter(_ text: Text, _ left: Double, _ right: Double, x: CGFloat, y: CGFloat, opacity: Double, blur: Double, glow: Double = 0) {
+            guard opacity > 0.005 else { return }
+            var ink = context
+            ink.opacity = opacity
+            if glow > 0.01 { ink.addFilter(.shadow(color: .white.opacity(0.55 * glow), radius: 4)) }
+            if blur > 0.05 { ink.addFilter(.blur(radius: blur)) }
+            ink.drawLayer { layer in
+                layer.clip(to: Path(CGRect(x: x + left, y: y - Self.lineHeight, width: right - left, height: Self.lineHeight * 2)))
+                layer.draw(text, at: CGPoint(x: x, y: y), anchor: .leading)
+            }
+        }
+
+        // Поки нічого не почуто — тьмяна підказка
         let listening = phaseValue { $0 == .recording || $0 == .handsFree ? 1 : 0 }
-        word("Слухаю…", x: 0, line: 0, opacity: 0.4 * listening * (1 - shown), white: 0.8)
-        for fading in model.fadingWords {
-            word(fading.text, x: CGFloat(fading.x), line: fading.line, opacity: base * fading.opacity(at: time))
+        let hint = 0.4 * listening * (1 - smoothstep((time - (model.firstTextAt ?? .infinity)) / 0.2))
+        if hint > 0.005, let y = middle(0) {
+            var layer = context
+            layer.opacity = hint
+            layer.draw(label("Слухаю…", white: 0.8), at: CGPoint(x: 0, y: y), anchor: .leading)
         }
-        for live in model.liveWords {
-            word(live.text, x: CGFloat(live.position.value(at: time)), line: live.line, opacity: base * live.opacity(at: time))
+        for word in model.fadingWords {
+            let fade = word.fade(at: time)
+            guard fade < 1, let y = middle(word.line) else { continue }
+            let text = label(word.text)
+            for (ink, k) in zip(word.ink, word.letters) {
+                letter(text, word.offsets[k], word.offsets[k + 1], x: CGFloat(word.x), y: y,
+                       opacity: base * ink * (1 - fade), blur: 2.5 * fade)
+            }
+        }
+        for word in model.liveWords {
+            guard let y = middle(word.line) else { continue }
+            let x = CGFloat(word.position.value(at: time))
+            let text = label(word.text)
+            if word.isDry(at: time) {
+                var layer = context
+                layer.opacity = base
+                layer.draw(text, at: CGPoint(x: x, y: y), anchor: .leading)
+                continue
+            }
+            for k in word.writtenAt.indices {
+                let ink = word.ink(k, at: time)
+                letter(text, word.offsets[k], word.offsets[k + 1], x: x, y: y,
+                       opacity: base * ink, blur: 2.5 * (1 - ink), glow: word.glow(k, at: time))
+            }
         }
     }
 }
