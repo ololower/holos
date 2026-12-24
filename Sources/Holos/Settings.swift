@@ -56,7 +56,8 @@ final class Settings: ObservableObject {
 
     static var supportDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("Holos", isDirectory: true)
+            // Копія для перевірок не має чіпати ні моделей, ні позначки справжнього Holos (див. Watchdog)
+            .appendingPathComponent(Identity.isOfficial ? "Holos" : Bundle.main.bundleIdentifier ?? "Holos", isDirectory: true)
     }
 
     static var modelsDirectory: URL {

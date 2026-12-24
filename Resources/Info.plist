@@ -11,15 +11,19 @@
 	<key>CFBundleIconFile</key>
 	<string>AppIcon</string>
 	<key>CFBundleIdentifier</key>
-	<string>local.holos</string>
+	<string>io.github.ololower.holos</string>
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
+	<key>CFBundleLocalizations</key>
+	<array>
+		<string>uk</string>
+	</array>
 	<key>CFBundleName</key>
 	<string>Holos</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>1.24.1</string>
+	<string>1.25</string>
 	<key>CFBundleVersion</key>
 	<string>1</string>
 	<key>LSMinimumSystemVersion</key>
@@ -30,5 +34,9 @@
 	<true/>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>Holos записує ваш голос, щоб розпізнати його локально на цьому Mac. Аудіо нікуди не надсилається.</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUPublicEDKey</key>
+	<string>icn1dPELOcktCDh/ckcAUsdLXYdlG5lScqarcPg5Qb0=</string>
 </dict>
 </plist>

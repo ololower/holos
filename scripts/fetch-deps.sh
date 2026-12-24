@@ -1,5 +1,5 @@
 #!/bin/bash
-# Завантажує залежності збірки: whisper.cpp (xcframework), детектор мовлення Silero VAD і TinyASR.
+# Завантажує залежності збірки: whisper.cpp і Sparkle (xcframework), детектор мовлення Silero VAD і TinyASR.
 # TinyASR — типова модель; збирається з коду, тому потребує Rust. Без нього Holos збереться без цього рушія.
 # Версії зафіксовано, кожен файл перевіряється за SHA-256 з офіційних джерел.
 set -euo pipefail
@@ -7,6 +7,8 @@ cd "$(dirname "$0")/.."
 
 WHISPER_BUILD="b5130" # whisper.cpp v1.9.4
 WHISPER_SHA256="033a43b0174e8cf9b366f72e4a428cdcf126f93ad1c87d3fa119a96bed6f231a"
+SPARKLE_VERSION="2.11.1"
+SPARKLE_SHA256="a2117a9371eae8058cee212525e16c0613b553ab068e66e70642e3b0a3ef9628"
 TINYASR_COMMIT="b96f6cd1c8d98f86b74098f58cad70a89b64b7c6"
 VAD_FILE="ggml-silero-v6.2.0.bin"
 VAD_SHA256="2aa269b785eeb53a82983a20501ddf7c1d9c48e33ab63a41391ac6c9f7fb6987"
@@ -48,6 +50,24 @@ else
     verify "$TMP/$VAD_FILE" "$VAD_SHA256"
     mv "$TMP/$VAD_FILE" "Resources/$VAD_FILE"
     echo "✓ Silero VAD → Resources/$VAD_FILE"
+fi
+
+# Оновлення готових збірок; у Vendor/sparkle-bin — sign_update і generate_keys для scripts/release.sh
+if [[ -d Vendor/Sparkle.xcframework && "$(cat Vendor/sparkle.version 2>/dev/null)" == "$SPARKLE_VERSION" ]]; then
+    echo "✓ Sparkle ${SPARKLE_VERSION} уже є"
+else
+    echo "Завантажую Sparkle ${SPARKLE_VERSION}…"
+    curl -fL --progress-bar -o "$TMP/sparkle.zip" \
+        "https://github.com/sparkle-project/Sparkle/releases/download/${SPARKLE_VERSION}/Sparkle-for-Swift-Package-Manager.zip"
+    verify "$TMP/sparkle.zip" "$SPARKLE_SHA256"
+    unzip -q "$TMP/sparkle.zip" -d "$TMP/sparkle"
+    mkdir -p Vendor
+    rm -rf Vendor/Sparkle.xcframework Vendor/sparkle-bin
+    mv "$TMP/sparkle/Sparkle.xcframework" Vendor/
+    mv "$TMP/sparkle/bin" Vendor/sparkle-bin
+    cp "$TMP/sparkle/LICENSE" Vendor/Sparkle.xcframework/LICENSE
+    echo "$SPARKLE_VERSION" > Vendor/sparkle.version
+    echo "✓ Sparkle ${SPARKLE_VERSION} → Vendor/Sparkle.xcframework"
 fi
 
 # TinyASR (GPL-3.0-or-later): лише код, без моделей — вони в репозиторії важать понад гігабайт, а мовні

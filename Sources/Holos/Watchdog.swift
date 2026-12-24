@@ -3,7 +3,7 @@ import Foundation
 /// Перезапуск після аварійного завершення.
 ///
 /// Поки Holos працює, він тримає файл-позначку з PID і при нормальному виході її прибирає.
-/// Агент launchd (~/Library/LaunchAgents/local.holos.watchdog.plist) раз на 10 с запускає `Holos --watchdog`:
+/// Агент launchd (~/Library/LaunchAgents/io.github.ololower.holos.watchdog.plist) раз на 10 с запускає `Holos --watchdog`:
 /// якщо позначка є, а процесу вже немає — Holos упав (або його примусово завершили), і його запускаємо знову.
 /// Сам застосунок завжди запускається звичайним шляхом, тож двох копій не буває.
 ///
@@ -11,13 +11,14 @@ import Foundation
 /// прив'язане до підпису збірки, і з локальним сертифікатом агент переставав запускатися після
 /// кожного перезбирання (AMFI: Launch Constraint Violation).
 enum Watchdog {
-    static let label = "local.holos.watchdog"
+    static let label = "\(Bundle.main.bundleIdentifier ?? Identity.id).watchdog"
     static let afterCrashArgument = "--after-crash"
     /// Якщо Holos падає раніше, ніж за хвилину після запуску, не перезапускаємо — щоб не зациклитися
     static let minimumUptime: TimeInterval = 60
 
     private static var markerURL: URL { Settings.supportDirectory.appendingPathComponent("running") }
-    private static var plistURL: URL {
+    private static var plistURL: URL { plistURL(label) }
+    private static func plistURL(_ label: String) -> URL {
         FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/LaunchAgents/\(label).plist")
     }
     private static var domain: String { "gui/\(getuid())" }
@@ -49,6 +50,7 @@ enum Watchdog {
     /// Ставить чи прибирає агент відповідно до налаштування
     static func sync(enabled: Bool) {
         guard isInstalledCopy, let executable = Bundle.main.executablePath else { return }
+        removeLegacyAgent()
         if enabled {
             let plist: [String: Any] = [
                 "Label": label,
@@ -83,6 +85,21 @@ enum Watchdog {
             try? FileManager.default.removeItem(at: plistURL)
             Log.app.notice("Агент перезапуску вимкнено")
         }
+    }
+
+    /// На час оновлення: інакше launchd міг би запустити новий файл зі старим підписом, а macOS написала б звіт про збій.
+    /// Нова версія поставить агент знову (sync)
+    static func pause() {
+        guard isInstalledCopy, isLoaded else { return }
+        launchctl("bootout", "\(domain)/\(label)")
+    }
+
+    /// Агент від версій до 1.25, зі старим ідентифікатором: удвох вони запускали б Holos двічі
+    private static func removeLegacyAgent() {
+        let old = "\(Identity.legacy).watchdog"
+        guard Identity.isOfficial, FileManager.default.fileExists(atPath: plistURL(old).path) else { return }
+        launchctl("bootout", "\(domain)/\(old)")
+        try? FileManager.default.removeItem(at: plistURL(old))
     }
 
     private static let buildKey = "watchdogBuild"

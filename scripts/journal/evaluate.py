@@ -24,7 +24,7 @@ WORD = re.compile(r"[^\W_]+(?:'[^\W_]+)*")
 
 def default_journal():
     try:
-        result = subprocess.run(["defaults", "read", "local.holos", "journalPath"], capture_output=True, text=True)
+        result = subprocess.run(["defaults", "read", "io.github.ololower.holos", "journalPath"], capture_output=True, text=True)
         if result.returncode == 0 and result.stdout.strip():
             return Path(result.stdout.strip())
     except OSError:

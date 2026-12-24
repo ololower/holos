@@ -37,7 +37,7 @@ STATUSES = {"ok", "no_speech", "unsure"}
 def default_journal():
     """Тека з налаштувань Holos, інакше стандартна"""
     try:
-        result = subprocess.run(["defaults", "read", "local.holos", "journalPath"], capture_output=True, text=True)
+        result = subprocess.run(["defaults", "read", "io.github.ololower.holos", "journalPath"], capture_output=True, text=True)
         if result.returncode == 0 and result.stdout.strip():
             return Path(result.stdout.strip())
     except OSError:

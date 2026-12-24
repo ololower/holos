@@ -1,5 +1,6 @@
 #!/bin/bash
 # Збирає Holos.app у build/. З прапорцем --install ще й копіює в /Applications і запускає.
+# HOLOS_FEED_URL — звідки збірка бере оновлення (ставить scripts/release.sh); без нього вона сама не оновлюється.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
@@ -29,8 +30,20 @@ vtool -set-build-version macos "$MIN_OS" "$(xcrun --sdk macosx --show-sdk-versio
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $(git rev-list --count HEAD 2>/dev/null || echo 1)" "$APP/Contents/Info.plist"
 cp Resources/ggml-silero-v6.2.0.bin Resources/AppIcon.icns "$APP/Contents/Resources/"
 cp -R Vendor/whisper.xcframework/macos-arm64_x86_64/whisper.framework "$APP/Contents/Frameworks/"
+mkdir "$APP/Contents/Resources/licenses"
+cp Resources/licenses/*.txt "$APP/Contents/Resources/licenses/"
+cp LICENSE "$APP/Contents/Resources/licenses/Holos.txt"
+if [[ -d Vendor/Sparkle.xcframework ]]; then
+    cp -R Vendor/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework "$APP/Contents/Frameworks/"
+    # Служби XPC потрібні лише застосункам у пісочниці
+    rm -rf "$APP/Contents/Frameworks/Sparkle.framework/XPCServices" "$APP/Contents/Frameworks/Sparkle.framework/Versions/B/XPCServices"
+    cp Vendor/Sparkle.xcframework/LICENSE "$APP/Contents/Resources/licenses/Sparkle.txt"
+fi
+if [[ -n "${HOLOS_FEED_URL:-}" ]]; then
+    /usr/libexec/PlistBuddy -c "Add :SUFeedURL string $HOLOS_FEED_URL" "$APP/Contents/Info.plist"
+fi
 if [[ -d Vendor/tinyasr.xcframework ]]; then
-    cp Vendor/tinyasr.xcframework/LICENSE "$APP/Contents/Resources/TinyASR-LICENSE.txt"
+    cp Vendor/tinyasr.xcframework/LICENSE "$APP/Contents/Resources/licenses/TinyASR.txt"
 fi
 
 # Локальний сертифікат (scripts/setup-signing.sh) — дозволи переживають перезбирання.
@@ -41,6 +54,11 @@ if ! security find-certificate -c "$IDENTITY" >/dev/null 2>&1; then
     IDENTITY="-"
 fi
 codesign --force --sign "$IDENTITY" "$APP/Contents/Frameworks/whisper.framework"
+if [[ -d Vendor/Sparkle.xcframework ]]; then
+    for part in Versions/B/Autoupdate Versions/B/Updater.app ""; do
+        codesign --force --sign "$IDENTITY" "$APP/Contents/Frameworks/Sparkle.framework/$part"
+    done
+fi
 codesign --force --sign "$IDENTITY" "$APP"
 echo "Зібрано: $(pwd)/$APP"
 

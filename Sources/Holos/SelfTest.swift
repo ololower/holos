@@ -418,7 +418,7 @@ enum SelfTest {
         check("більше нічого зберігати", stored.count == 2)
 
         // Плагіни — у власному сховищі, справжніх налаштувань тест не чіпає
-        let suite = "local.holos.check-actions"
+        let suite = "\(Identity.id).check-actions"
         guard let defaults = UserDefaults(suiteName: suite) else { return 1 }
         defaults.removePersistentDomain(forName: suite)
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -451,6 +451,32 @@ enum SelfTest {
         restarted.plugin(ReplacementsPlugin.self)?.rules.append(ReplacementRule(from: "кубер", to: "Kubernetes"))
         let saved = PluginManager(PluginManager.all, defaults: defaults)
         check("нове зберігається у власному місці", saved.textProcessor("страйп і кубер") == "Stripe і Kubernetes" && defaults.data(forKey: "replacementRules") == old)
+
+        // Перехід на новий ідентифікатор
+        let before: [String: Any] = ["language": "uk", "handsFree": false, "replacementRules": old ?? Data(), "watchdogBuild": "1"]
+        func fresh() { defaults.removePersistentDomain(forName: suite) }
+        fresh()
+        defaults.set("en", forKey: "language")
+        Identity.migrate(from: before, to: defaults, domain: suite, persist: true)
+        let moved = defaults.persistentDomain(forName: suite) ?? [:]
+        check("перенесено налаштування, нові значення важливіші", moved["language"] as? String == "en" && moved["handsFree"] as? Bool == false
+            && moved["replacementRules"] as? Data == old && moved["watchdogBuild"] == nil)
+        defaults.removeObject(forKey: "handsFree")
+        Identity.migrate(from: before, to: defaults, domain: suite, persist: true)
+        check("переносимо лише раз", defaults.persistentDomain(forName: suite)?["handsFree"] == nil)
+
+        // Оновлення не перериває диктування
+        let updater = Updater()
+        var busy = true, installs = 0
+        updater.isBusy = { busy }
+        check("під час диктування оновлення чекає", updater.postpone { installs += 1 })
+        updater.resumePostponed()
+        check("і далі чекає, поки диктування триває", installs == 0)
+        busy = false
+        updater.resumePostponed()
+        updater.resumePostponed()
+        check("після диктування ставиться, один раз", installs == 1)
+        check("без диктування — одразу", !updater.postpone { installs += 1 } && installs == 1)
         return failed ? 1 : 0
     }
 
@@ -525,7 +551,7 @@ enum SelfTest {
     /// працює лише в копії застосунку з іншим CFBundleIdentifier
     @MainActor
     static func checkReplacements() -> Int32 {
-        guard Bundle.main.bundleIdentifier != "local.holos" else {
+        guard !Identity.isOfficial else {
             print("Запускайте в копії Holos.app з іншим CFBundleIdentifier")
             return 1
         }

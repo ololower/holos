@@ -114,6 +114,7 @@ private struct LanguageMismatchRow: View {
 
 struct GeneralPane: View {
     @ObservedObject private var plugins = PluginManager.shared
+    @ObservedObject private var updater = Updater.shared
     @ObservedObject private var settings = Settings.shared
     @ObservedObject private var status = AppStatus.shared
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -189,6 +190,20 @@ struct GeneralPane: View {
                 Footnote("Текст можна поправити просто в капсулі внизу екрана. " + (["↵ — вставити"]
                     + plugins.actions.compactMap { action in action.shortcut.map { "\($0.title) — \(action.help)" } }
                     + ["⌘K — інші дії", "⌥↵ — новий рядок", "esc — скасувати"]).joined(separator: ", ") + ".")
+            }
+
+            if Updater.isAvailable {
+                Section {
+                    Toggle("Перевіряти щодня", isOn: $updater.checksAutomatically)
+                        .toggleStyle(.switch)
+                    LabeledContent(updater.newVersion.map { "Є нова версія \($0)" } ?? "Нова версія") {
+                        Button(updater.newVersion == nil ? "Перевірити зараз" : "Оновити…") { updater.check() }
+                    }
+                } header: {
+                    Text("Оновлення")
+                } footer: {
+                    Footnote("Holos завантажує лише список версій з GitHub. Диктувань і налаштувань він не надсилає.")
+                }
             }
 
             Section {

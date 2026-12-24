@@ -8,7 +8,24 @@
 
 ## Встановлення
 
-Потрібні Mac на Apple Silicon з macOS 14 або новішою, Xcode зі Swift 5.10 або новішим і [Rust](https://rustup.rs).
+Потрібен Mac на Apple Silicon з macOS 14 або новішою.
+
+1. Завантажте DMG зі сторінки [випусків](https://github.com/ololower/holos/releases/latest) і перетягніть Holos у «Програми».
+2. Відкрийте Holos. macOS скаже, що не може його перевірити, бо Holos не має платного підпису Apple. Натисніть «Готово».
+3. Відкрийте Системні параметри → «Приватність і безпека» і натисніть «Все одно відкрити». Це потрібно лише раз.
+
+Holos відкриє налаштування й попросить два дозволи:
+
+- **Мікрофон.**
+- **Універсальний доступ**, щоб чути клавішу в будь-якій програмі та вставляти текст.
+
+Потім завантажте модель у розділі «Розпізнавання» (35 МБ), і можна диктувати.
+
+**Оновлення.** Раз на день Holos перевіряє, чи є нова версія. Якщо є, на іконці в рядку меню з'явиться крапка, а в меню — пункт «Оновити до…». Перевірку можна вимкнути в «Загальних».
+
+### Зібрати з коду
+
+Потрібні Xcode зі Swift 5.10 або новішим і [Rust](https://rustup.rs).
 
 ```bash
 git clone https://github.com/ololower/holos.git Holos
@@ -18,12 +35,7 @@ scripts/setup-signing.sh     # локальний підпис, щоб дозв�
 scripts/build.sh --install   # збирає, завантажує модель (35 МБ) і запускає
 ```
 
-Holos відкриє налаштування й попросить два дозволи:
-
-- **Мікрофон.**
-- **Універсальний доступ**, щоб чути клавішу в будь-якій програмі та вставляти текст.
-
-Після цього можна диктувати. Щоб оновити Holos, запустіть `scripts/update.sh`.
+Власна збірка сама не оновлюється. Для цього запустіть `scripts/update.sh`.
 
 ## Використання
 
@@ -63,24 +75,26 @@ Holos відкриє налаштування й попросить два до�
 
 ## Приватність
 
-- Holos розпізнає мовлення на вашому Mac. До мережі він звертається лише для завантаження мовного пакета TinyASR: під час першого встановлення або коли ви натиснете «Завантажити».
+- Holos розпізнає мовлення на вашому Mac. До мережі він звертається у двох випадках: щоб завантажити мовний пакет TinyASR і щоб перевірити на GitHub, чи є нова версія. Диктувань і налаштувань він не надсилає.
 - Аудіо й текст лишаються в пам'яті. Вони потрапляють на диск, лише якщо ввімкнути «Зберігати диктування на цьому Mac» (типово вимкнено).
 - Під час вставки текст на пів секунди потрапляє в буфер обміну. Менеджери буфера його не зберігають, і на інші пристрої він не передається.
 - Між диктуваннями мікрофон закритий.
 
 ## Якщо щось не так
 
-- **Holos не чує клавішу після оновлення.** Збірка без `scripts/setup-signing.sh` щоразу нова для macOS. Скиньте дозволи й надайте їх знову: `tccutil reset Accessibility local.holos` і `tccutil reset Microphone local.holos`.
+- **Holos не чує клавішу після оновлення.** Збірка без `scripts/setup-signing.sh` щоразу нова для macOS. Скиньте дозволи й надайте їх знову: `tccutil reset Accessibility io.github.ololower.holos` і `tccutil reset Microphone io.github.ololower.holos`.
 - **Клавіша fn відкриває емодзі.** Системні параметри → Клавіатура → «Натискання 🌐» → «Нічого не робити».
 - **Диктування не працює в полі пароля.** macOS не передає натискання клавіш у захищених полях.
 - **Holos завершився аварійно.** Він перезапуститься сам, якщо встановлений в `/Applications`. Журнал без тексту й аудіо:
   ```bash
-  /usr/bin/log show --last 1h --info --predicate 'subsystem == "local.holos"'
+  /usr/bin/log show --last 1h --info --predicate 'subsystem == "io.github.ololower.holos"'
   ```
 
 ## Розробка
 
 Код лежить у `Sources/Holos`, роль кожного файлу описано в коментарі до головного типу. Команди для перевірки без інтерфейсу (`--transcribe`, `--render-settings` та інші) описано в `main.swift`.
+
+**Випустити версію.** Підніміть версію в `Resources/Info.plist`, злийте зміни в `main` і запустіть `scripts/release.sh`. Він створить на GitHub чернетку випуску, а після «Publish release» оновлення побачать усі. `scripts/release.sh --dry-run` лише збирає файли, `scripts/test-update.sh` перевіряє оновлення на тестових копіях.
 
 **Додати модель.** Створіть клас із протоколом `SpeechEngine` і допишіть його в `SpeechEngines.all`. Клас сам описує свою назву, файли й опції, а Holos показує їх у списку та у вікні параметрів.
 
@@ -101,6 +115,7 @@ python3 scripts/journal/evaluate.py --errors 20          # частка непр
 | Компонент | Ліцензія |
 |---|---|
 | [whisper.cpp](https://github.com/ggml-org/whisper.cpp), [Whisper](https://github.com/openai/whisper), [Silero VAD](https://github.com/snakers4/silero-vad) | MIT |
+| [Sparkle](https://github.com/sparkle-project/Sparkle) | MIT |
 | [TinyASR](https://github.com/dkaraush/tinyasr) (Telegram) | GPL-3.0-or-later |
 | [Parakeet v3](https://huggingface.co/nvidia/parakeet-tdt-0.6b-v3) (NVIDIA), [parakeet-ultra](https://huggingface.co/moondream/parakeet-ultra) (Moondream), Core ML від [FluidInference](https://huggingface.co/FluidInference) | CC-BY-4.0 |
 | Декодування Parakeet за [FluidAudio](https://github.com/FluidInference/FluidAudio) (код не підключається) | Apache 2.0 |

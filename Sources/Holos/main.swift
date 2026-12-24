@@ -6,6 +6,9 @@ if Watchdog.isWatchdogProcess {
     exit(Watchdog.check())
 }
 
+// До першого звернення до налаштувань
+Identity.migrate()
+
 // Режим перевірки без інтерфейсу:
 // Holos --transcribe <аудіофайл> [--engine tinyasr|parakeet|whisper] [--model <шлях>] [--prompt <підказка>]
 //       [--language <код|auto>] [--warmup] [--no-fallback]

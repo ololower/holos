@@ -46,7 +46,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private var terminationSignal: DispatchSourceSignal?
 
-    private var phase = Phase.idle { didSet { updateStatusItem() } }
+    private var phase = Phase.idle {
+        didSet {
+            updateStatusItem()
+            if phase == .idle { updater.resumePostponed() }
+        }
+    }
+    private let updater = Updater.shared
+    private let updateMenuItem = NSMenuItem(title: "", action: #selector(checkForUpdates), keyEquivalent: "")
     /// Поточний запис іде без утримання клавіші
     private var handsFree = false
     private var recordingStartedAt = Date()
@@ -131,12 +138,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { self?.updateStatusItem() }
         }.store(in: &cancellables)
 
+        updater.isBusy = { [weak self] in self.map { $0.phase != .idle } ?? false }
+        updater.$newVersion.receive(on: RunLoop.main).sink { [weak self] _ in
+            DispatchQueue.main.async { self?.updateStatusItem() }
+        }.store(in: &cancellables)
+        updater.start()
+
         loadModel()
-        setupPermissions()
+        if !Updater.isTest { setupPermissions() }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         Watchdog.markStopped()
+        if updater.isInstalling { Watchdog.pause() }
         // У черзі розпізнавання: якщо воно якраз іде, дочекаємося його
         work.sync {
             engines.values.forEach { $0.unload() }
@@ -522,6 +536,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let settingsItem = NSMenuItem(title: "Налаштування…", action: #selector(openSettings), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
+        if Updater.isAvailable {
+            updateMenuItem.target = self
+            menu.addItem(updateMenuItem)
+        }
         menu.addItem(.separator())
         // Видно, яка саме збірка зараз працює
         let versionItem = NSMenuItem(title: "Версія \(Self.version)", action: nil, keyEquivalent: "")
@@ -678,15 +696,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        let image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: "Holos") } ?? Self.barsIcon
+        let image = symbol.flatMap { NSImage(systemSymbolName: $0, accessibilityDescription: "Holos") } ?? (updater.newVersion == nil ? Self.barsIcon : Self.updateIcon)
         image.isTemplate = true
         button.image = image
         button.contentTintColor = tint
         stateMenuItem.title = text
+        updateMenuItem.title = updater.newVersion.map { "Оновити до \($0)…" } ?? "Перевірити оновлення…"
     }
 
     /// Іконка для рядка меню: п'ять смужок звукової хвилі, як на іконці застосунку
-    private static let barsIcon: NSImage = {
+    private static let barsIcon = icon(badge: false)
+    /// З крапкою: є нова версія
+    private static let updateIcon = icon(badge: true)
+
+    private static func icon(badge: Bool) -> NSImage {
         let heights: [CGFloat] = [6, 11, 15, 9, 5]
         let width: CGFloat = 2, spacing: CGFloat = 1.6
         let size = NSSize(width: 18, height: 18)
@@ -698,11 +721,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 let rect = NSRect(x: x, y: (size.height - height) / 2, width: width, height: height)
                 NSBezierPath(roundedRect: rect, xRadius: width / 2, yRadius: width / 2).fill()
             }
+            if badge { NSBezierPath(ovalIn: NSRect(x: 13.5, y: 13.5, width: 4.5, height: 4.5)).fill() }
             return true
         }
         image.isTemplate = true
         return image
-    }()
+    }
 
     @objc private func copyRecord(_ sender: NSMenuItem) {
         guard let text = sender.representedObject as? String else { return }
@@ -740,6 +764,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func selectTriggerKey(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String, let key = TriggerKey(rawValue: raw) else { return }
         settings.triggerKey = key
+    }
+
+    @objc private func checkForUpdates() {
+        updater.check()
     }
 
     @objc private func openSettings() {
