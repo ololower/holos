@@ -29,8 +29,9 @@ struct Replacements {
             let body = rule.from.components(separatedBy: "*")
                 .map { NSRegularExpression.escapedPattern(for: $0) }
                 .joined(separator: "[\\p{L}\\p{M}'’ʼ]*")
-            // Межі слова — будь-який символ, що не літера й не цифра (\b у ICU не завжди дружить з апострофом)
-            let pattern = "(?<![\\p{L}\\p{N}])" + body + "(?![\\p{L}\\p{N}])"
+            // Межі слова — будь-який символ, що не літера й не цифра (\b у ICU не завжди дружить з апострофом).
+            // Апостроф між літерами — частина слова: «об» не чіпає «об'єкт», а в лапках 'об' замінюється
+            let pattern = "(?<![\\p{L}\\p{M}\\p{N}])(?<![\\p{L}\\p{M}]['’ʼ])" + body + "(?![\\p{L}\\p{M}\\p{N}])(?!['’ʼ]\\p{L})"
             guard let regex = try? NSRegularExpression(pattern: pattern, options: [.caseInsensitive]) else { return nil }
             return (regex, NSRegularExpression.escapedTemplate(for: rule.to))
         }

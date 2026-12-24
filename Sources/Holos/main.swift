@@ -110,6 +110,17 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-settings"), i + 1 < Co
     exit(MainActor.assumeIsolated { SelfTest.renderSettings(to: CommandLine.arguments[i + 1]) })
 }
 
+// Які заміни запропонує капсула після правки: рядки «було<Tab>стало» зі stdin, --suggest-replacements
+if CommandLine.arguments.contains("--suggest-replacements") {
+    while let line = readLine() {
+        let parts = line.split(separator: "\t", omittingEmptySubsequences: false).map(String.init)
+        guard parts.count == 2 else { continue }
+        let rules = ReplacementSuggestions.make(from: parts[0], to: parts[1], existing: [])
+        print(rules.map { "\($0.from) → \($0.to)" }.joined(separator: "; "))
+    }
+    exit(0)
+}
+
 // Додавання, видалення й скасування замін: --check-replacements (лише в копії з іншим CFBundleIdentifier)
 if CommandLine.arguments.contains("--check-replacements") {
     exit(MainActor.assumeIsolated { SelfTest.checkReplacements() })

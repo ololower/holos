@@ -68,7 +68,12 @@ enum Watchdog {
                     return
                 }
             }
-            if changed || !isLoaded {
+            // launchd запам'ятовує підпис файлу й після оновлення вбиває перший запуск нового, а macOS пише
+            // звіт про збій. Тож для нової збірки агент реєструємо заново
+            let build = Self.build(of: executable)
+            let updated = UserDefaults.standard.string(forKey: buildKey) != build
+            if changed || updated || !isLoaded {
+                UserDefaults.standard.set(build, forKey: buildKey)
                 if isLoaded { launchctl("bootout", "\(domain)/\(label)") }
                 launchctl("bootstrap", domain, plistURL.path)
                 Log.app.notice("Агент перезапуску встановлено")
@@ -78,6 +83,15 @@ enum Watchdog {
             try? FileManager.default.removeItem(at: plistURL)
             Log.app.notice("Агент перезапуску вимкнено")
         }
+    }
+
+    private static let buildKey = "watchdogBuild"
+
+    /// Відрізняє одну встановлену збірку від іншої
+    private static func build(of executable: String) -> String {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: executable)
+        let date = (attributes?[.creationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        return "\(Int(date))-\(attributes?[.systemFileNumber] as? Int ?? 0)"
     }
 
     static var isLoaded: Bool {

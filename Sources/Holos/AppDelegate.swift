@@ -370,19 +370,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// ⌃⌥H: правка останнього диктування, результат — в активне поле
+    /// ⌃⌥H: правка останнього диктування. ↵ вставляє результат в активне поле, ⌘↵ лише запам'ятовує заміну:
+    /// текст уже вставлено, і вдруге він там ні до чого
     private func editLastDictation() {
         guard phase == .idle, let last = lastDictation else { NSSound.beep(); return }
         phase = .transcribing
-        edit(last.text, journalID: last.journalID) { _ in }
+        edit(last.text, journalID: last.journalID, alreadyInserted: true) { _ in }
     }
 
     /// Правка тексту (вже із замінами) просто в капсулі. Вставляється те, що в ній видно;
     /// `finished` отримує вставлений текст ("" — скасовано).
-    private func edit(_ text: String, journalID: String?, finished: @escaping (String) -> Void) {
-        overlay.edit(text) { [weak self] result in
+    private func edit(_ text: String, journalID: String?, alreadyInserted: Bool = false, finished: @escaping (String) -> Void) {
+        let existing = settings.replacementRules
+        overlay.edit(text, suggest: { ReplacementSuggestions.make(from: text, to: $0, existing: existing) }) { [weak self] result in
             guard let self else { return }
-            let edited = (result ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            var edited = "", inserts = true
+            switch result {
+            case .cancelled: break
+            case .insert(let text): edited = text
+            case .remember(let text, let rules):
+                edited = text
+                inserts = !alreadyInserted
+                // Наприкінці: заміни діють згори вниз, а виправляли текст уже після всіх попередніх
+                self.settings.replacementRules += rules
+                Log.dictation.info("Запам'ятовано замін: \(rules.count)")
+            }
+            edited = edited.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !edited.isEmpty else {
                 self.phase = .idle
                 self.overlay.hide()
@@ -401,7 +414,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // Дати системі повернути клавіатуру в поле, перш ніж вставляти
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 self.phase = .idle
-                TextInserter.insert(edited)
+                if inserts { TextInserter.insert(edited) }
                 finished(edited)
             }
         }

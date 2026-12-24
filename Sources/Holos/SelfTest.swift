@@ -439,8 +439,8 @@ enum SelfTest {
                 wait(0.6)
             }
             let before = front()
-            var result: String??
-            overlay.edit(text) { result = .some($0) }
+            var result: OverlayController.EditResult?
+            overlay.edit(text) { result = $0 }
             guard let window = NSApp.windows.first(where: { $0.isVisible && $0.level == .statusBar && ($0.isKeyWindow || !known.contains($0.windowNumber)) })
             else { print("✗ \(name): панелі немає"); return 1 }
             for frame in 0..<6 {
@@ -472,11 +472,11 @@ enum SelfTest {
                 key(window, 7, "к")
                 check("\(name): ⌘A працює", overlay.model.editor?.text == "к")
                 key(window, 53, "\u{1b}")
-                check("\(name): esc скасовує", result == .some(nil))
+                check("\(name): esc скасовує", result == .cancelled)
                 overlay.hide()
             } else {
                 key(window, 36, "\r")
-                check("\(name): ↵ вставляє виправлене", result == .some(text + "!\nя"))
+                check("\(name): ↵ вставляє виправлене", result == .insert(text + "!\nя"))
                 overlay.show(.done)
                 overlay.hide(after: 0.8)
             }
@@ -485,6 +485,28 @@ enum SelfTest {
             snapshot(window, "\(name)-after")
             wait(1.2)
             check("\(name): капсула сховалася", !window.isVisible && overlay.model.editor == nil)
+        }
+        // Виправили назву — капсула пропонує заміну, ⌘↵ її запам'ятовує
+        let wrong = "Треба перевірити оплату через страйп"
+        for (name, typed, expected) in [("remember", "Stripe", "страйп → Stripe"), ("rephrase", "банк", "")] {
+            let overlay = OverlayController()
+            let known = Set(NSApp.windows.map(\.windowNumber))
+            var result: OverlayController.EditResult?
+            overlay.edit(wrong, suggest: { ReplacementSuggestions.make(from: wrong, to: $0, existing: []) }) { result = $0 }
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.level == .statusBar && !known.contains($0.windowNumber) })
+            else { print("✗ \(name): панелі немає"); return 1 }
+            wait(0.5)
+            key(window, 123, "\u{F702}", [.option, .shift, .numericPad, .function])
+            typed.forEach { key(window, 7, String($0)) }
+            wait(0.8)
+            snapshot(window, "\(name)-suggested")
+            let rules = overlay.model.editor?.suggestions ?? []
+            check("\(name): пропозиція «\(expected)»", rules.map { "\($0.from) → \($0.to)" }.joined() == expected)
+            key(window, 36, "\r", .command)
+            let text = "Треба перевірити оплату через " + typed
+            check("\(name): ⌘↵", result == (rules.isEmpty ? .insert(text) : .remember(text, rules)))
+            overlay.hide()
+            wait(0.6)
         }
         return failures == 0 ? 0 : 1
     }
