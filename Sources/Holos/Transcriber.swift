@@ -186,8 +186,8 @@ extension Transcriber: SpeechEngine {
 
     static let prompt = EngineOption(
         id: "prompt", title: "Підказка",
-        note: "Слова в потрібному написанні, з великої літери й крапкою в кінці — модель копіює і стиль.",
-        control: .text(placeholder: "Імена й терміни, які треба писати саме так"), legacyKey: "prompt")
+        note: "Назви, імена й терміни, які модель пише не так. Напишіть із ними звичайне речення, з великої літери й крапкою: модель переймає не лише слова, а й стиль.",
+        control: .text(placeholder: "Наприклад: Сьогодні налаштовую Stripe, GitHub і Claude Code, а Олена Коваль перевіряє."), legacyKey: "prompt")
 
     static let noFallback = EngineOption(
         id: "noFallback", title: "Без повторних спроб",
