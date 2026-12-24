@@ -116,6 +116,7 @@ struct GeneralPane: View {
     @ObservedObject private var settings = Settings.shared
     @ObservedObject private var status = AppStatus.shared
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
+    @State private var globeKeyBusy = TriggerKey.globeKeyBusy
 
     var body: some View {
         Form {
@@ -139,40 +140,36 @@ struct GeneralPane: View {
                 Picker("Клавіша", selection: $settings.triggerKey) {
                     ForEach(TriggerKey.allCases) { Text($0.title).tag($0) }
                 }
-                DescribedToggle(title: "Запис без утримання",
-                                description: "Двічі натисніть клавішу й говоріть; ще раз — вставити, Esc — скасувати.",
-                                isOn: $settings.handsFree)
-                Picker("Мова", selection: $settings.language) {
-                    Text("Автовизначення").tag(DictationLanguage.auto)
-                    Divider()
-                    ForEach(languages.top) { Text($0.name).tag($0.code) }
-                    Divider()
-                    ForEach(languages.others) { Text($0.name).tag($0.code) }
-                    if !languages.downloadable.isEmpty {
-                        Section("Потрібна інша модель") {
-                            ForEach(languages.downloadable) { Text($0.name).tag($0.code) }
+                if settings.triggerKey == .fn && globeKeyBusy {
+                    LabeledContent {
+                        Button("Відкрити…") {
+                            NSWorkspace.shared.open(URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension")!)
+                        }
+                    } label: {
+                        Label {
+                            Text("Клавіша 🌐 зайнята системою")
+                            Text("У параметрах клавіатури виберіть для неї «Нічого не робити».")
+                        } icon: {
+                            Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
                         }
                     }
                 }
-                if settings.modelLacksLanguage { LanguageMismatchRow() }
-                DescribedToggle(title: "Текст під час диктування",
-                                description: showsLiveText
-                                    ? "Слова з'являються внизу екрана, поки ви говорите. На точність не впливає."
-                                    : "\(settings.engine.name) не встигає розпізнавати під час запису. Працює з іншими моделями.",
-                                isOn: $settings.livePreview)
-                    .disabled(!showsLiveText)
+                DescribedToggle(title: "Запис без утримання",
+                                description: "Двічі натисніть клавішу й говоріть; ще раз — вставити, Esc — скасувати.",
+                                isOn: $settings.handsFree)
                 Toggle("Звук на початку й у кінці запису", isOn: $settings.playSounds)
                     .toggleStyle(.switch)
             } header: {
                 Text("Диктування")
+            }
+
+            Section {
+                OverlayStylePicker(showsText: $settings.livePreview, textAvailable: showsLiveText)
+            } header: {
+                Text("Вигляд під час диктування")
             } footer: {
-                VStack(alignment: .leading, spacing: 6) {
-                    if settings.triggerKey == .fn {
-                        Footnote("Для fn у Системних параметрах → Клавіатура встановіть «Натискання 🌐» на «Нічого не робити».", warning: true)
-                    }
-                    if settings.language == DictationLanguage.auto {
-                        Footnote("На коротких фразах автовизначення може сплутати українську з російською — краще вибрати мову явно.", warning: true)
-                    }
+                if !showsLiveText {
+                    Footnote("\(settings.engine.name) не встигає розпізнавати під час запису. Текст видно з іншими моделями.")
                 }
             }
 
@@ -213,9 +210,11 @@ struct GeneralPane: View {
             }
         }
         .formStyle(.grouped)
+        // Повернулися із Системних параметрів — попередження зникає одразу
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            globeKeyBusy = TriggerKey.globeKeyBusy
+        }
     }
-
-    private var languages: LanguageChoices { settings.languageChoices }
 
     private var showsLiveText: Bool { settings.engine is LivePreviewEngine.Type }
 
@@ -268,8 +267,12 @@ struct MicrophonePane: View {
                             .tag(settings.microphoneUID)
                     }
                 }
+                // Вибраного немає під рукою — видно, що записуватиме замість нього
+                if let current, !settings.microphoneUID.isEmpty, current.uid != settings.microphoneUID {
+                    LabeledContent("Зараз працює", value: current.name)
+                }
             } footer: {
-                Footnote("«Автоматично» і коли вибраний від’єднано: спершу дротовий мікрофон, Bluetooth — в останню чергу.")
+                Footnote("Якщо вибраний мікрофон від’єднано, Holos сам бере інший: спершу дротовий, Bluetooth — в останню чергу.")
             }
 
             Section {
@@ -310,6 +313,7 @@ struct MicrophonePane: View {
         .formStyle(.grouped)
         .onAppear(perform: refresh)
         .onDisappear { tester.stop() }
+        .onReceive(AudioDevices.changes) { refresh() }
         .onChange(of: settings.microphoneUID) { _, _ in
             tester.stop()
             refresh()
@@ -394,12 +398,31 @@ struct RecognitionPane: View {
                 } label: {
                     modelStatus
                 }
+                Picker("Мова", selection: $settings.language) {
+                    Text("Автовизначення").tag(DictationLanguage.auto)
+                    Divider()
+                    ForEach(languages.top) { Text($0.name).tag($0.code) }
+                    Divider()
+                    ForEach(languages.others) { Text($0.name).tag($0.code) }
+                    if !languages.downloadable.isEmpty {
+                        Section("Потрібна інша модель") {
+                            ForEach(languages.downloadable) { Text($0.name).tag($0.code) }
+                        }
+                    }
+                }
                 if settings.modelLacksLanguage { LanguageMismatchRow() }
+            } footer: {
+                VStack(alignment: .leading, spacing: 6) {
+                    Footnote(settings.engine.summary)
+                    if settings.language == DictationLanguage.auto {
+                        Footnote("На коротких фразах автовизначення може сплутати українську з російською — краще вибрати мову явно.", warning: true)
+                    }
+                }
             }
 
             Section {
-                DescribedToggle(title: "Зберігати диктування на цьому Mac",
-                                description: "Holos записує на диск аудіо й текст кожного диктування — до і після замін, щоб знайти, які слова розпізнаються не так.",
+                DescribedToggle(title: "Зберігати диктування",
+                                description: "Аудіо й текст лишаються на цьому Mac. За ними видно, які слова розпізнаються не так.",
                                 isOn: $settings.keepJournal)
                 if settings.keepJournal {
                     LabeledContent("Тека") {
@@ -412,10 +435,12 @@ struct RecognitionPane: View {
                             Button("Змінити…", action: chooseJournalFolder)
                         }
                     }
-                    LabeledContent("Записів: \(journalCount)") {
+                    LabeledContent("Записів: \(journalCount.formatted(.number.locale(Locale(identifier: "uk_UA"))))") {
                         Button("Показати в Finder", action: showJournal)
                     }
                 }
+            } header: {
+                Text("Журнал")
             } footer: {
                 if showsCloudWarning, let journalCloud {
                     Footnote("Тека синхронізується з \(journalCloud): аудіо й тексти диктувань потраплять у хмару. Щоб вони лишалися лише на цьому Mac, виберіть іншу теку.", warning: true)
@@ -433,6 +458,8 @@ struct RecognitionPane: View {
         }
         .onChange(of: settings.journalPath) { _, _ in refreshJournal() }
     }
+
+    private var languages: LanguageChoices { settings.languageChoices }
 
     private func refreshJournal() {
         journalCount = Journal.count(in: settings.journalDirectory)
@@ -512,9 +539,8 @@ struct RecognitionPane: View {
         switch status.model {
         case .loading:
             HStack(spacing: 6) { ProgressView().controlSize(.small); Text("Завантажується…") }
-        case .ready(let seconds):
-            Label(String(format: "Готова (завантажено за %.1f с)", seconds), systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.green)
+        case .ready:
+            Label { Text("Готова") } icon: { Image(systemName: "checkmark.circle.fill").foregroundStyle(.green) }
         case .failed(let message):
             Label(message, systemImage: "xmark.octagon.fill")
                 .foregroundStyle(.red)
@@ -548,6 +574,9 @@ struct RecognitionPane: View {
 struct ReplacementsPane: View {
     @ObservedObject private var settings = Settings.shared
     @State private var selection = Set<ReplacementRule.ID>()
+    @State private var filter = ""
+    @FocusState private var editedRule: ReplacementRule.ID?
+    @Environment(\.undoManager) private var undoManager
     @State private var sample = ""
     /// Сортування за колонкою (клік по заголовку). Заміни діють зверху вниз, тож воно змінює й порядок застосування.
     @State private var sortOrder: [KeyPathComparator<ReplacementRule>] = []
@@ -557,45 +586,58 @@ struct ReplacementsPane: View {
     var body: some View {
         ScrollViewReader { proxy in
             VStack(alignment: .leading, spacing: 8) {
-                Table(settings.replacementRules, selection: $selection, sortOrder: $sortOrder) {
-                    TableColumn("Модель пише", value: \.from) { rule in
-                        TextField("", text: binding(rule.id, \.from), prompt: Text("пі ейч пі шторм"))
+                VStack(spacing: 0) {
+                    Table(shownRules, selection: $selection, sortOrder: $sortOrder) {
+                        TableColumn("Модель пише", value: \.from) { rule in
+                            TextField("", text: binding(rule.id, \.from), prompt: Text("пі ейч пі шторм"))
+                                .focused($editedRule, equals: rule.id)
+                        }
+                        TableColumn("Замінити на", value: \.to) { rule in
+                            TextField("", text: binding(rule.id, \.to), prompt: Text("прибрати"))
+                        }
                     }
-                    TableColumn("Замінити на", value: \.to) { rule in
-                        TextField("", text: binding(rule.id, \.to), prompt: Text("прибрати"))
+                    .tableStyle(.inset(alternatesRowBackgrounds: false))
+                    .onChange(of: sortOrder) { _, order in
+                        change("Сортування") { settings.replacementRules.sort(using: order) }
                     }
-                }
-                .tableStyle(.inset(alternatesRowBackgrounds: false))
-                .onChange(of: sortOrder) { _, order in
-                    settings.replacementRules.sort(using: order)
-                }
-                .frame(minHeight: 120, maxHeight: .infinity)
-                // Така сама картка, як розділи форми в інших розділах
-                .clipShape(.rect(cornerRadius: 8))
-                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.1)).allowsHitTesting(false) }
-                .overlay {
-                    if settings.replacementRules.isEmpty {
-                        Text("Замін поки немає — натисніть +")
-                            .foregroundStyle(.secondary)
+                    .onDeleteCommand(perform: removeSelected)
+                    .frame(minHeight: 120, maxHeight: .infinity)
+                    .overlay {
+                        if settings.replacementRules.isEmpty {
+                            ContentUnavailableView("Замін поки немає", systemImage: "character.cursor.ibeam",
+                                                   description: Text("Натисніть +, щоб додати слово, яке модель пише не так."))
+                        } else if shownRules.isEmpty {
+                            ContentUnavailableView.search(text: filter)
+                        }
                     }
+                    Divider()
+                    HStack(spacing: 12) {
+                        Button { add(scrollingWith: proxy) } label: { Image(systemName: "plus") }
+                            .help("Додати заміну")
+                        Button(action: removeSelected) { Image(systemName: "minus") }
+                            .help("Видалити вибрані")
+                            .disabled(selection.isEmpty)
+                        Spacer()
+                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                        TextField("Знайти заміну", text: $filter)
+                            .textFieldStyle(.plain)
+                            .frame(width: 150)
+                    }
+                    .buttonStyle(.borderless)
+                    .padding(.horizontal, 10)
+                    .frame(height: 30)
                 }
-                HStack(spacing: 12) {
-                    Button { add(scrollingWith: proxy) } label: { Image(systemName: "plus") }
-                        .help("Додати заміну")
-                    Button(action: removeSelected) { Image(systemName: "minus") }
-                        .help("Видалити вибрані")
-                        .disabled(selection.isEmpty)
-                    Spacer()
-                }
-                .buttonStyle(.borderless)
+                // Кнопки під таблицею в тій самій картці, як у списках Системних параметрів
+                .background(.quinary)
+                .clipShape(.rect(cornerRadius: 10))
+                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.separator).allowsHitTesting(false) }
                 if hasDuplicates {
                     HStack {
                         Footnote("Є повтори в колонці «Модель пише»: діє лише перша заміна з такою фразою.", warning: true)
                         Button("Прибрати повтори", action: removeDuplicates)
                     }
                 }
-                Footnote("Holos замінює ці фрази в уже розпізнаному тексті. Регістр не важить, лише цілі слова; «*» — будь-яке закінчення («страйп*» — і «страйпі», і «страйпом»); порожнє «Замінити на» прибирає фразу.")
-                Footnote("Заміни діють згори вниз, і сортування за колонкою змінює цей порядок. Довші фрази ставте вище: «клод*-код» перед «клод*».")
+                Footnote("Діє на цілі слова, регістр не важить. Зірочка — будь-яке закінчення: «страйп*» замінить і «страйпом». Порожня права колонка прибирає слово. Заміни діють згори вниз, тож довші фрази ставте вище.")
 
                 Divider().padding(.vertical, 6)
 
@@ -633,10 +675,13 @@ struct ReplacementsPane: View {
     /// рядка в таблиці ще немає, тож чекаємо, поки вона оновиться.
     private func add(scrollingWith proxy: ScrollViewProxy) {
         let rule = ReplacementRule(from: "", to: "")
-        settings.replacementRules.append(rule)
+        filter = ""
+        change("Додавання") { settings.replacementRules.append(rule) }
         selection = [rule.id]
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
             withAnimation { proxy.scrollTo(rule.id, anchor: .bottom) }
+            // Рядок уже видно — одразу можна писати
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { editedRule = rule.id }
         }
     }
 
@@ -655,16 +700,42 @@ struct ReplacementsPane: View {
     /// Лишає першу заміну з кожної фрази
     private func removeDuplicates() {
         var seen = Set<String>()
-        settings.replacementRules.removeAll { rule in
-            let key = Self.normalized(rule)
-            return !key.isEmpty && !seen.insert(key).inserted
+        change("Видалення") {
+            settings.replacementRules.removeAll { rule in
+                let key = Self.normalized(rule)
+                return !key.isEmpty && !seen.insert(key).inserted
+            }
         }
         selection = []
     }
 
     private func removeSelected() {
-        settings.replacementRules.removeAll { selection.contains($0.id) }
+        guard !selection.isEmpty else { return }
+        change("Видалення") { settings.replacementRules.removeAll { selection.contains($0.id) } }
         selection = []
+    }
+
+    private var shownRules: [ReplacementRule] {
+        guard !filter.isEmpty else { return settings.replacementRules }
+        return settings.replacementRules.filter {
+            $0.from.localizedCaseInsensitiveContains(filter) || $0.to.localizedCaseInsensitiveContains(filter)
+        }
+    }
+
+    /// Зміна таблиці, яку можна скасувати через ⌘Z
+    private func change(_ name: String, _ body: () -> Void) {
+        let before = settings.replacementRules
+        body()
+        Self.registerUndo(to: before, name: name, in: undoManager)
+    }
+
+    private static func registerUndo(to rules: [ReplacementRule], name: String, in manager: UndoManager?) {
+        manager?.registerUndo(withTarget: Settings.shared) { [weak manager] settings in
+            let current = settings.replacementRules
+            settings.replacementRules = rules
+            registerUndo(to: current, name: name, in: manager)
+        }
+        manager?.setActionName(name)
     }
 
     /// Прив'язка до поля правила за id: Table віддає рядки за значенням

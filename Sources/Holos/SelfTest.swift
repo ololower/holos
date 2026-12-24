@@ -237,6 +237,9 @@ enum SelfTest {
             controller.select(tab)
             guard snapshot(window, to: directory, name: "settings-\(tab.rawValue)") else { return 1 }
         }
+        // Прокручений вміст не має налізати на назву розділу
+        controller.select(.general)
+        guard snapshot(window, to: directory, name: "settings-0-scrolled", scrolledBy: 330) else { return 1 }
         // Справжнє вікно «Параметри моделі» — для вибраної моделі
         guard let active = ModelSettingsWindowController.shared.window,
               snapshot(active, to: directory, name: "model-window") else { return 1 }
@@ -252,16 +255,97 @@ enum SelfTest {
         return 0
     }
 
+    /// Таблиця замін: «+», введення, «−», ⌘Z — справжніми подіями миші у вікні. Змінює налаштування, тому
+    /// працює лише в копії застосунку з іншим CFBundleIdentifier
+    @MainActor
+    static func checkReplacements() -> Int32 {
+        guard Bundle.main.bundleIdentifier != "local.holos" else {
+            print("Запускайте в копії Holos.app з іншим CFBundleIdentifier")
+            return 1
+        }
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        let settings = Settings.shared
+        settings.replacementRules = (1...30).map { ReplacementRule(from: "слово\($0)", to: "Назва\($0)") }
+        let controller = SettingsWindowController()
+        guard let window = controller.window else { return 1 }
+        controller.select(.replacements)
+        window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
+        window.orderFrontRegardless()
+        func wait(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+        func click(_ x: CGFloat, _ y: CGFloat) {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                if let event = NSEvent.mouseEvent(with: type, location: NSPoint(x: x, y: window.frame.height - y), modifierFlags: [],
+                                                  timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                  context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                    NSApp.postEvent(event, atStart: false)
+                }
+            }
+            let end = Date().addingTimeInterval(0.4)
+            while Date() < end, let event = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) {
+                NSApp.sendEvent(event)
+            }
+        }
+        var failed = false
+        func check(_ name: String, _ ok: Bool) {
+            print(ok ? "✓" : "✗", name)
+            failed = failed || !ok
+        }
+        wait(1)
+        click(251, 458)
+        wait(1)
+        check("«+» додає рядок", settings.replacementRules.count == 31)
+        let field = window.firstResponder as? NSTextView
+        check("одразу можна писати", field != nil)
+        field?.insertText("кубер", replacementRange: NSRange(location: NSNotFound, length: 0))
+        wait(0.3)
+        check("текст у новому рядку", settings.replacementRules.last?.from == "кубер")
+        window.makeFirstResponder(nil)
+        click(278, 458)
+        wait(0.5)
+        check("«−» видаляє вибраний", settings.replacementRules.count == 30)
+        window.undoManager?.undo()
+        wait(0.3)
+        check("⌘Z повертає його", settings.replacementRules.count == 31 && settings.replacementRules.last?.from == "кубер")
+        window.undoManager?.redo()
+        wait(0.3)
+        check("⇧⌘Z видаляє знову", settings.replacementRules.count == 30)
+        window.orderOut(nil)
+        return failed ? 1 : 0
+    }
+
+    /// Власне вікно таким, як його бачить користувач: cacheDisplay не малює скла й інших матеріалів системи.
+    /// CGWindowListCreateImage в SDK позначено недоступною, але для власних вікон вона працює і без дозволу
+    @MainActor
+    private static func screenImage(of window: NSWindow) -> NSBitmapImageRep? {
+        typealias Capture = @convention(c) (CGRect, UInt32, UInt32, UInt32) -> Unmanaged<CGImage>?
+        if let symbol = dlsym(UnsafeMutableRawPointer(bitPattern: -2), "CGWindowListCreateImage"),
+           // 8 — лише це вікно, 1 — без тіні
+           let image = unsafeBitCast(symbol, to: Capture.self)(.null, 8, UInt32(window.windowNumber), 1)?.takeRetainedValue(),
+           image.width > 1 {
+            return NSBitmapImageRep(cgImage: image)
+        }
+        guard let view = window.contentView?.superview, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return nil }
+        view.cacheDisplay(in: view.bounds, to: bitmap)
+        return bitmap
+    }
+
     /// Знімок вікна разом із заголовком; вікно на мить з'являється за межами екрана
     @MainActor
-    private static func snapshot(_ window: NSWindow, to directory: String, name: String) -> Bool {
+    private static func snapshot(_ window: NSWindow, to directory: String, name: String, scrolledBy offset: CGFloat = 0) -> Bool {
         window.isReleasedWhenClosed = false
         window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
         window.orderFrontRegardless()
         RunLoop.main.run(until: Date().addingTimeInterval(0.8))
         defer { window.orderOut(nil) }
-        guard let view = window.contentView?.superview, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return false }
-        view.cacheDisplay(in: view.bounds, to: bitmap)
+        if offset > 0 {
+            func scrollViews(_ view: NSView) -> [NSScrollView] { (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews) }
+            guard let scroll = window.contentView.map(scrollViews)?.max(by: { $0.frame.width < $1.frame.width }) else { return false }
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: scroll.contentView.bounds.minY + offset))
+            scroll.reflectScrolledClipView(scroll.contentView)
+            RunLoop.main.run(until: Date().addingTimeInterval(0.4))
+        }
+        guard let bitmap = screenImage(of: window) else { return false }
         let path = (directory as NSString).appendingPathComponent("\(name).png")
         guard let png = bitmap.representation(using: .png, properties: [:]),
               (try? png.write(to: URL(fileURLWithPath: path))) != nil else { return false }

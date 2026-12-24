@@ -43,7 +43,6 @@ struct ModelSettingsView: View {
             }
         }
         .formStyle(.grouped)
-        .settingsBackground()
         .frame(width: 460)
         .fixedSize(horizontal: false, vertical: true)
         .sheet(isPresented: $choosing) { engine.catalog?.view { choosing = false } }
@@ -89,9 +88,6 @@ final class ModelSettingsWindowController: NSWindowController {
         let window = NSWindow(contentViewController: controller)
         window.title = "Параметри моделі"
         window.styleMask = [.titled, .closable]
-        // Заголовок того самого кольору, що й вміст
-        window.titlebarAppearsTransparent = true
-        window.backgroundColor = .textBackgroundColor
         window.isReleasedWhenClosed = false
         self.window = window
     }

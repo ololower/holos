@@ -20,6 +20,8 @@ struct TinyASRPackSheet: View {
                     .labelsHidden()
             }
             .padding([.horizontal, .top], 20)
+            .padding(.bottom, 12)
+            Divider()
             List {
                 if !recommended.isEmpty {
                     Section(settings.language == DictationLanguage.auto
@@ -31,6 +33,8 @@ struct TinyASRPackSheet: View {
                     Section("Інші мови") { ForEach(others, content: row) }
                 }
             }
+            // Інакше список заходить під поле пошуку
+            .clipped()
             .overlay {
                 if recommended.isEmpty && others.isEmpty {
                     Text("Такої мови в TinyASR немає").foregroundStyle(.secondary)

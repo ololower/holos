@@ -1,3 +1,4 @@
+import Combine
 import CoreAudio
 import IOKit
 
@@ -19,6 +20,15 @@ struct AudioInputDevice: Identifiable, Hashable {
 }
 
 enum AudioDevices {
+    /// Мікрофон під'єднали чи від'єднали
+    static let changes: PassthroughSubject<Void, Never> = {
+        let subject = PassthroughSubject<Void, Never>()
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices, mScope: kAudioObjectPropertyScopeGlobal,
+                                                 mElement: kAudioObjectPropertyElementMain)
+        AudioObjectAddPropertyListenerBlock(AudioObjectID(kAudioObjectSystemObject), &address, .main) { _, _ in subject.send() }
+        return subject
+    }()
+
     static func inputs() -> [AudioInputDevice] {
         var address = AudioObjectPropertyAddress(
             mSelector: kAudioHardwarePropertyDevices,

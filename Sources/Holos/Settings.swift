@@ -2,6 +2,13 @@ import AppKit
 import Combine
 
 enum TriggerKey: String, CaseIterable, Identifiable {
+    /// Система сама щось робить після натискання 🌐 (емодзі, мова, диктовка). 0 — «Нічого не робити»
+    static var globeKeyBusy: Bool {
+        let domain = "com.apple.HIToolbox" as CFString
+        CFPreferencesAppSynchronize(domain)
+        return (CFPreferencesCopyAppValue("AppleFnUsageType" as CFString, domain) as? Int) != 0
+    }
+
     case rightOption, rightCommand, rightControl, fn
 
     var id: String { rawValue }

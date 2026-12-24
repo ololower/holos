@@ -23,7 +23,16 @@ final class SettingsWindowController: NSWindowController {
             case .general: "gearshape.fill"
             case .microphone: "mic.fill"
             case .recognition: "waveform"
-            case .replacements: "arrow.left.arrow.right"
+            case .replacements: "character.cursor.ibeam"
+            }
+        }
+
+        var color: Color {
+            switch self {
+            case .general: .gray
+            case .microphone: .red
+            case .recognition: .indigo
+            case .replacements: .blue
             }
         }
     }
@@ -32,11 +41,12 @@ final class SettingsWindowController: NSWindowController {
 
     init() {
         let sidebar = NSSplitViewItem(sidebarWithViewController: Self.host(SettingsSidebar(selection: selection)))
-        sidebar.minimumThickness = 200
-        sidebar.maximumThickness = 200
+        sidebar.minimumThickness = 215
+        sidebar.maximumThickness = 215
         sidebar.canCollapse = false
         let content = NSSplitViewItem(viewController: Self.host(SettingsContent(selection: selection)))
         content.minimumThickness = 500
+        content.titlebarSeparatorStyle = .none
         let split = NSSplitViewController()
         split.addSplitViewItem(sidebar)
         split.addSplitViewItem(content)
@@ -46,7 +56,6 @@ final class SettingsWindowController: NSWindowController {
         // Порожня панель інструментів: з нею бічна панель сягає верху вікна, а назва розділу стоїть над вмістом
         window.toolbar = NSToolbar(identifier: "settings")
         window.toolbarStyle = .unified
-        window.titlebarSeparatorStyle = .none
         window.titlebarAppearsTransparent = true
         window.collectionBehavior = .fullScreenNone
         window.isReleasedWhenClosed = false
@@ -98,7 +107,7 @@ private struct SettingsSidebar: View {
         // Optional: клік повз рядки знімав би вибір, а розділ має бути вибраний завжди
         List(selection: Binding<SettingsWindowController.Tab?>(get: { selection.tab }, set: { if let tab = $0 { selection.tab = tab } })) {
             ForEach(SettingsWindowController.Tab.allCases) { tab in
-                Label { Text(tab.title).fontWeight(.regular) } icon: { SidebarIcon(symbol: tab.symbol) }
+                Label { Text(tab.title).fontWeight(.regular) } icon: { SidebarIcon(symbol: tab.symbol, color: tab.color) }
                     .tag(tab)
             }
         }
@@ -107,17 +116,17 @@ private struct SettingsSidebar: View {
     }
 }
 
-/// Значок розділу на світлій плитці
+/// Білий значок на кольоровій плитці, як у Системних параметрах
 private struct SidebarIcon: View {
     let symbol: String
+    let color: Color
 
     var body: some View {
         Image(systemName: symbol)
-            .font(.system(size: 11, weight: .medium))
-            .foregroundStyle(Color.primary.opacity(0.8))
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(.white)
             .frame(width: 22, height: 22)
-            .background(Color(nsColor: .controlColor), in: .rect(cornerRadius: 6))
-            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
+            .background(color.gradient, in: .rect(cornerRadius: 6))
     }
 }
 
@@ -133,20 +142,14 @@ private struct SettingsContent: View {
             case .replacements: ReplacementsPane()
             }
         }
-        .settingsBackground()
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        // Заголовок вікна прозорий — закриваємо під ним смугу, щоб прокручений вміст не ліз під назву розділу
+        // Одне тло і для вмісту, і для смуги вгорі: у темній темі тло форми трохи іншого відтінку
+        .scrollContentBackground(.hidden)
+        .background(Color(nsColor: .textBackgroundColor))
+        // Заголовок вікна прозорий — закриваємо смугу під назвою розділу, щоб прокручений вміст на неї не налізав
         .overlay(alignment: .top) {
-            Color.clear.frame(height: 0)
-                .background(Color(nsColor: .textBackgroundColor), ignoresSafeAreaEdges: .top)
+            Color.clear.frame(height: 0).background(Color(nsColor: .textBackgroundColor), ignoresSafeAreaEdges: .top)
         }
-    }
-}
-
-extension View {
-    /// Тло вмісту — як у вікні документа, щоб картки згрупованої форми виділялися м'яко
-    func settingsBackground() -> some View {
-        scrollContentBackground(.hidden).background(Color(nsColor: .textBackgroundColor))
     }
 }
 

@@ -110,6 +110,11 @@ if let i = CommandLine.arguments.firstIndex(of: "--render-settings"), i + 1 < Co
     exit(MainActor.assumeIsolated { SelfTest.renderSettings(to: CommandLine.arguments[i + 1]) })
 }
 
+// Додавання, видалення й скасування замін: --check-replacements (лише в копії з іншим CFBundleIdentifier)
+if CommandLine.arguments.contains("--check-replacements") {
+    exit(MainActor.assumeIsolated { SelfTest.checkReplacements() })
+}
+
 // Кадри анімації в PNG для перевірки: Holos --render-overlay <файл.png>
 if let i = CommandLine.arguments.firstIndex(of: "--render-overlay"), i + 1 < CommandLine.arguments.count {
     exit(MainActor.assumeIsolated { SelfTest.renderOverlay(to: CommandLine.arguments[i + 1]) })
@@ -141,6 +146,8 @@ editMenu.addItem(withTitle: "Копіювати", action: #selector(NSText.copy(
 editMenu.addItem(withTitle: "Вставити", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
 editMenu.addItem(withTitle: "Вибрати все", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
 editItem.submenu = editMenu
+editMenu.addItem(.separator())
+editMenu.addItem(withTitle: "Закрити вікно", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
 app.mainMenu = mainMenu
 
 // Правка тексту в капсулі на справжній панелі: Holos --check-editing <тека для кадрів>

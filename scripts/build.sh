@@ -18,6 +18,11 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Frameworks" "$APP/Contents/Resources"
 cp "$BIN_PATH/Holos" "$APP/Contents/MacOS/Holos"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
+# swift build записує версією SDK найстарішу підтримувану macOS (14.0), і система малює вікна в старому
+# вигляді, для сумісності. Записуємо справжню версію SDK — тоді елементи такі, як у самій macOS
+MIN_OS="$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" Resources/Info.plist)"
+vtool -set-build-version macos "$MIN_OS" "$(xcrun --sdk macosx --show-sdk-version)" -replace \
+    -output "$APP/Contents/MacOS/Holos" "$APP/Contents/MacOS/Holos" 2>/dev/null
 # Коміт, з якого зібрано, — видно в меню Holos («Версія …»). Номер збірки — кількість комітів:
 # завжди зростає. Версію (CFBundleShortVersionString) піднімають вручну в Resources/Info.plist
 /usr/libexec/PlistBuddy -c "Add :HolosCommit string $(git describe --always --dirty 2>/dev/null || echo невідомо)" "$APP/Contents/Info.plist"

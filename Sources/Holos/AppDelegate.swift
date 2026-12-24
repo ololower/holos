@@ -709,7 +709,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         settings.language = code
         settings.useModelForLanguage()
         // Для цієї мови потрібна інша модель — там видно, де її взяти
-        if settings.modelLacksLanguage { settingsWindow.show(.general) }
+        if settings.modelLacksLanguage { settingsWindow.show(.recognition) }
     }
 
     @objc private func selectTriggerKey(_ sender: NSMenuItem) {
