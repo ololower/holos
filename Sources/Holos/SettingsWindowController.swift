@@ -1,28 +1,75 @@
 import AppKit
 import SwiftUI
 
-/// Вікно налаштувань у стилі macOS: вкладки з іконками на панелі інструментів,
-/// вікно підлаштовує висоту під вкладку
+/// Вікно налаштувань у стилі Системних параметрів: розділи в бічній панелі, вміст прокручується праворуч.
+/// Розмір вікна не залежить від розділу
 final class SettingsWindowController: NSWindowController {
-    enum Tab: Int, CaseIterable {
+    enum Tab: Int, CaseIterable, Identifiable {
         case general, microphone, recognition, replacements
+
+        var id: Self { self }
+
+        var title: String {
+            switch self {
+            case .general: "Загальні"
+            case .microphone: "Мікрофон"
+            case .recognition: "Розпізнавання"
+            case .replacements: "Заміни"
+            }
+        }
+
+        var symbol: String {
+            switch self {
+            case .general: "gearshape.fill"
+            case .microphone: "mic.fill"
+            case .recognition: "waveform"
+            case .replacements: "arrow.left.arrow.right"
+            }
+        }
     }
 
-    private let tabs = SettingsTabViewController()
+    private let selection = SettingsSelection()
 
     init() {
-        let window = NSWindow(contentViewController: tabs)
-        window.styleMask = [.titled, .closable]
-        window.toolbarStyle = .preference
+        let sidebar = NSSplitViewItem(sidebarWithViewController: Self.host(SettingsSidebar(selection: selection)))
+        sidebar.minimumThickness = 200
+        sidebar.maximumThickness = 200
+        sidebar.canCollapse = false
+        let content = NSSplitViewItem(viewController: Self.host(SettingsContent(selection: selection)))
+        content.minimumThickness = 500
+        let split = NSSplitViewController()
+        split.addSplitViewItem(sidebar)
+        split.addSplitViewItem(content)
+
+        let window = NSWindow(contentViewController: split)
+        window.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+        // Порожня панель інструментів: з нею бічна панель сягає верху вікна, а назва розділу стоїть над вмістом
+        window.toolbar = NSToolbar(identifier: "settings")
+        window.toolbarStyle = .unified
+        window.titlebarSeparatorStyle = .none
+        window.titlebarAppearsTransparent = true
+        window.collectionBehavior = .fullScreenNone
         window.isReleasedWhenClosed = false
+        window.contentMinSize = NSSize(width: 700, height: 520)
+        window.setContentSize(NSSize(width: 740, height: 620))
         super.init(window: window)
+        select(.general)
+        selection.onChange = { [weak window] in window?.title = $0.title }
     }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { nil }
 
+    /// Без sizingOptions: інакше довга таблиця замін розтягує вікно на всю свою висоту
+    private static func host(_ view: some View) -> NSViewController {
+        let controller = NSHostingController(rootView: view)
+        controller.sizingOptions = []
+        return controller
+    }
+
     func select(_ tab: Tab) {
-        tabs.selectedTabViewItemIndex = tab.rawValue
+        selection.tab = tab
+        window?.title = tab.title
     }
 
     /// Показує вікно по центру екрана, на якому зараз курсор
@@ -37,49 +84,69 @@ final class SettingsWindowController: NSWindowController {
     }
 }
 
-private final class SettingsTabViewController: NSTabViewController {
-    init() {
-        super.init(nibName: nil, bundle: nil)
-        tabStyle = .toolbar
-        addPane("Загальні", symbol: "gearshape", GeneralPane())
-        addPane("Мікрофон", symbol: "mic", MicrophonePane())
-        addPane("Розпізнавання", symbol: "waveform", RecognitionPane())
-        addPane("Заміни", symbol: "arrow.triangle.swap", ReplacementsPane())
+private final class SettingsSelection: ObservableObject {
+    @Published var tab = SettingsWindowController.Tab.general {
+        didSet { onChange?(tab) }
     }
+    var onChange: ((SettingsWindowController.Tab) -> Void)?
+}
 
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { nil }
+private struct SettingsSidebar: View {
+    @ObservedObject var selection: SettingsSelection
 
-    private func addPane<Pane: View>(_ title: String, symbol: String, _ pane: Pane) {
-        let index = tabViewItems.count
-        // Вкладка змінила висоту без перемикання (перемикач показав чи сховав рядки, з'явилися дозволи,
-        // вибрано інший рушій). NSHostingController про це не повідомляє: ні preferredContentSizeDidChange(for:),
-        // ні KVO, а сама AppKit підганяла вікно під попередню висоту — увімкнули перемикач, і низ обрізано,
-        // вимкнули — вміст з'їхав униз. Тож сигнал іде зі SwiftUI, а вікно підганяємо, коли оновлення закінчиться.
-        let reporting = pane.onGeometryChange(for: CGFloat.self, of: { $0.size.height }) { [weak self] _ in
-            DispatchQueue.main.async { self?.fitWindowIfSelected(index) }
+    var body: some View {
+        // Optional: клік повз рядки знімав би вибір, а розділ має бути вибраний завжди
+        List(selection: Binding<SettingsWindowController.Tab?>(get: { selection.tab }, set: { if let tab = $0 { selection.tab = tab } })) {
+            ForEach(SettingsWindowController.Tab.allCases) { tab in
+                Label { Text(tab.title).fontWeight(.regular) } icon: { SidebarIcon(symbol: tab.symbol) }
+                    .tag(tab)
+            }
         }
-        let controller = NSHostingController(rootView: reporting)
-        controller.sizingOptions = .preferredContentSize
-        controller.title = title
-        let item = NSTabViewItem(viewController: controller)
-        item.label = title
-        item.image = NSImage(systemSymbolName: symbol, accessibilityDescription: title)
-        addTabViewItem(item)
+        .listStyle(.sidebar)
+        .environment(\.defaultMinListRowHeight, 32)
     }
+}
 
-    override func tabView(_ tabView: NSTabView, didSelect tabViewItem: NSTabViewItem?) {
-        super.tabView(tabView, didSelect: tabViewItem)
-        fitWindow(to: tabViewItem?.viewController)
+/// Значок розділу на світлій плитці
+private struct SidebarIcon: View {
+    let symbol: String
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(Color.primary.opacity(0.8))
+            .frame(width: 22, height: 22)
+            .background(Color(nsColor: .controlColor), in: .rect(cornerRadius: 6))
+            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(.primary.opacity(0.12), lineWidth: 0.5) }
     }
+}
 
-    private func fitWindowIfSelected(_ index: Int) {
-        guard index == selectedTabViewItemIndex else { return }
-        fitWindow(to: tabViewItems[index].viewController)
+private struct SettingsContent: View {
+    @ObservedObject var selection: SettingsSelection
+
+    var body: some View {
+        Group {
+            switch selection.tab {
+            case .general: GeneralPane()
+            case .microphone: MicrophonePane()
+            case .recognition: RecognitionPane()
+            case .replacements: ReplacementsPane()
+            }
+        }
+        .settingsBackground()
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        // Заголовок вікна прозорий — закриваємо під ним смугу, щоб прокручений вміст не ліз під назву розділу
+        .overlay(alignment: .top) {
+            Color.clear.frame(height: 0)
+                .background(Color(nsColor: .textBackgroundColor), ignoresSafeAreaEdges: .top)
+        }
     }
+}
 
-    private func fitWindow(to controller: NSViewController?) {
-        view.window?.fit(controller)
+extension View {
+    /// Тло вмісту — як у вікні документа, щоб картки згрупованої форми виділялися м'яко
+    func settingsBackground() -> some View {
+        scrollContentBackground(.hidden).background(Color(nsColor: .textBackgroundColor))
     }
 }
 

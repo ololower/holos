@@ -220,11 +220,14 @@ enum SelfTest {
         return recorded.isEmpty ? 2 : 0
     }
 
-    /// Знімки кожної вкладки вікна налаштувань у PNG (вікно на мить з'являється за межами екрана)
+    /// Знімки кожного розділу вікна налаштувань у PNG (вікно на мить з'являється за межами екрана)
     @MainActor
     static func renderSettings(to directory: String) -> Int32 {
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
+        // Темна тема: --render-settings <тека> -AppleInterfaceStyle Dark
+        let dark = UserDefaults.standard.string(forKey: "AppleInterfaceStyle") == "Dark"
+        NSApp.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
         // Звичайний стан після встановлення: дозволи надано (у тестового процесу їх немає)
         AppStatus.shared.microphoneAllowed = true
         AppStatus.shared.accessibilityAllowed = true

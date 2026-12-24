@@ -2,12 +2,10 @@ import AppKit
 import ServiceManagement
 import SwiftUI
 
-// Вкладки вікна налаштувань (див. SettingsWindowController). Кожна — звичайна згрупована форма,
+// Розділи вікна налаштувань (див. SettingsWindowController). Кожна — звичайна згрупована форма,
 // як у Системних параметрах: пояснення — у підписах під розділами й під перемикачами.
 // Показуємо лише те, що стосується вибраного: дозволи — коли їх бракує.
 // Усе, що належить моделі, — не тут, а в ModelSettingsView.
-
-let paneWidth: CGFloat = 520
 
 /// Перемикач із поясненням під назвою — як у Системних параметрах
 struct DescribedToggle: View {
@@ -215,8 +213,6 @@ struct GeneralPane: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: paneWidth)
-        .fixedSize(horizontal: false, vertical: true)
     }
 
     private var languages: LanguageChoices { settings.languageChoices }
@@ -312,7 +308,6 @@ struct MicrophonePane: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: paneWidth, height: 340)
         .onAppear(perform: refresh)
         .onDisappear { tester.stop() }
         .onChange(of: settings.microphoneUID) { _, _ in
@@ -375,7 +370,7 @@ struct RecognitionPane: View {
     @State private var models: [InstalledModel] = []
     @State private var journalCount = 0
 
-    /// Каталог моделей рушія, відкритий поверх вкладки
+    /// Каталог моделей рушія, відкритий поверх розділу
     @State private var catalog: SpeechEngine.Type?
 
     /// Останній пункт списку моделей: вибрати файл деінде
@@ -428,8 +423,6 @@ struct RecognitionPane: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: paneWidth)
-        .fixedSize(horizontal: false, vertical: true)
         .onAppear {
             models = InstalledModel.scan()
             refreshJournal()
@@ -572,11 +565,14 @@ struct ReplacementsPane: View {
                         TextField("", text: binding(rule.id, \.to), prompt: Text("прибрати"))
                     }
                 }
-                .tableStyle(.bordered(alternatesRowBackgrounds: true))
+                .tableStyle(.inset(alternatesRowBackgrounds: false))
                 .onChange(of: sortOrder) { _, order in
                     settings.replacementRules.sort(using: order)
                 }
-                .frame(height: 240)
+                .frame(minHeight: 120, maxHeight: .infinity)
+                // Така сама картка, як розділи форми в інших розділах
+                .clipShape(.rect(cornerRadius: 8))
+                .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.1)).allowsHitTesting(false) }
                 .overlay {
                     if settings.replacementRules.isEmpty {
                         Text("Замін поки немає — натисніть +")
@@ -608,6 +604,7 @@ struct ReplacementsPane: View {
                     GridRow {
                         Text("Перевірити")
                         TextField("", text: $sample, prompt: Text("відкрий пі ейч пі шторм"))
+                            .textFieldStyle(.roundedBorder)
                     }
                     GridRow {
                         Text("Вставиться")
@@ -623,7 +620,7 @@ struct ReplacementsPane: View {
                 }
             }
             .padding(20)
-            .frame(width: paneWidth)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         }
     }
 
