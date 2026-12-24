@@ -213,7 +213,7 @@ extension TinyASREngine {
 
     static let prompt = EngineOption(
         id: "prompt", title: "Підказка",
-        note: "Назви, імена й терміни, які модель пише не так. Перелічіть їх через кому в правильному написанні: почувши щось схоже, модель охочіше вибере слово звідси.",
+        note: "Назви, імена й терміни, які модель пише не так. Перелічіть їх через кому в правильному написанні: почувши щось схоже, модель охочіше вибере слово звідси. Якщо не допомогло, додайте слово в «Заміни».",
         control: .text(placeholder: "Наприклад: Stripe, GitHub, Claude Code, Олена Коваль"), legacyKey: "prompt")
 
     static let modelPathKey = "tinyASRModelPath"
