@@ -7,15 +7,7 @@ import SwiftUI
 final class OverlayController {
     let model = OverlayModel()
     private let panel: OverlayPanel
-    private var editing: ((EditResult) -> Void)?
-
-    enum EditResult: Equatable {
-        case cancelled
-        case insert(String)
-        /// Виправлений текст і заміни, які треба запам'ятати
-        case remember(String, [ReplacementRule])
-    }
-
+    private var editing: ((String?) -> Void)?
     private var mouseMonitors: [Any] = []
     private var pendingHide: DispatchWorkItem?
 
@@ -60,21 +52,18 @@ final class OverlayController {
     }
 
     /// Капсула стає полем для правки: та, що вже на екрані, пігулка, що розгортається, або нова.
-    /// `suggest` — які заміни запропонувати для виправленого тексту. Коли викликається `completion`, клавіатура вже в програми.
-    func edit(_ text: String, suggest: ((String) -> [ReplacementRule])? = nil, completion: @escaping (EditResult) -> Void) {
+    /// `completion` отримує виправлений текст або nil, якщо скасовано; клавіатура на той час уже в програми.
+    /// `suggest` — які заміни запропонувати для виправленого тексту, `save` — зберегти їх (⌘S), правка триває.
+    func edit(_ text: String, suggest: ((String) -> [ReplacementRule])? = nil, save: (([ReplacementRule]) -> Void)? = nil,
+              completion: @escaping (String?) -> Void) {
         pendingHide?.cancel()
-        endEditing(.cancelled)
+        endEditing(nil)
         editing = completion
         let editor = InlineEditor(text)
         editor.suggest = suggest
-        editor.onInsert = { [weak self, weak editor] in self?.endEditing(editor.map { .insert($0.text) } ?? .cancelled) }
-        editor.onCancel = { [weak self] in self?.endEditing(.cancelled) }
-        editor.onRemember = { [weak self, weak editor] in
-            guard let self, let editor else { return }
-            // Підказка могла ще не встигнути за останніми літерами
-            editor.updateSuggestions()
-            self.endEditing(editor.suggestions.isEmpty ? .insert(editor.text) : .remember(editor.text, editor.suggestions))
-        }
+        editor.onSave = save
+        editor.onInsert = { [weak self, weak editor] in self?.endEditing(editor?.text) }
+        editor.onCancel = { [weak self] in self?.endEditing(nil) }
         if !panel.isVisible { moveToActiveScreen() }
         model.beginEditing(editor)
         panel.acceptsKeyboard = true
@@ -88,7 +77,7 @@ final class OverlayController {
         updateMouse()
     }
 
-    private func endEditing(_ result: EditResult) {
+    private func endEditing(_ text: String?) {
         guard let completion = editing else { return }
         editing = nil
         mouseMonitors.forEach(NSEvent.removeMonitor)
@@ -99,7 +88,7 @@ final class OverlayController {
         panel.orderOut(nil)
         panel.orderFrontRegardless()
         model.finishEditing()
-        completion(result)
+        completion(text)
     }
 
     /// Прозорі краї вікна не мають забирати кліки в того, що під ними

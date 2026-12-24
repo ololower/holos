@@ -439,8 +439,8 @@ enum SelfTest {
                 wait(0.6)
             }
             let before = front()
-            var result: OverlayController.EditResult?
-            overlay.edit(text) { result = $0 }
+            var result: String??
+            overlay.edit(text) { result = .some($0) }
             guard let window = NSApp.windows.first(where: { $0.isVisible && $0.level == .statusBar && ($0.isKeyWindow || !known.contains($0.windowNumber)) })
             else { print("✗ \(name): панелі немає"); return 1 }
             for frame in 0..<6 {
@@ -472,11 +472,11 @@ enum SelfTest {
                 key(window, 7, "к")
                 check("\(name): ⌘A працює", overlay.model.editor?.text == "к")
                 key(window, 53, "\u{1b}")
-                check("\(name): esc скасовує", result == .cancelled)
+                check("\(name): esc скасовує", result == .some(nil))
                 overlay.hide()
             } else {
                 key(window, 36, "\r")
-                check("\(name): ↵ вставляє виправлене", result == .insert(text + "!\nя"))
+                check("\(name): ↵ вставляє виправлене", result == .some(text + "!\nя"))
                 overlay.show(.done)
                 overlay.hide(after: 0.8)
             }
@@ -486,25 +486,69 @@ enum SelfTest {
             wait(1.2)
             check("\(name): капсула сховалася", !window.isVisible && overlay.model.editor == nil)
         }
-        // Виправили назву — капсула пропонує заміну, ⌘↵ її запам'ятовує
-        let wrong = "Треба перевірити оплату через страйп"
-        for (name, typed, expected) in [("remember", "Stripe", "страйп → Stripe"), ("rephrase", "банк", "")] {
+        // Виправили назву — капсула пропонує заміну; ⌘S зберігає й лишає капсулу відкритою, ↵ вставляє
+        let wrong = "Треба перевірити страйп і філамент"
+        for (name, right, expected) in [("save", "Треба перевірити Stripe і філамент", ["страйп → Stripe"]),
+                                        ("several", "Треба перевірити Stripe і Filament", ["страйп → Stripe", "філамент → Filament"]),
+                                        ("rephrase", "Треба перевірити банк і філамент", [])] {
             let overlay = OverlayController()
             let known = Set(NSApp.windows.map(\.windowNumber))
-            var result: OverlayController.EditResult?
-            overlay.edit(wrong, suggest: { ReplacementSuggestions.make(from: wrong, to: $0, existing: []) }) { result = $0 }
-            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.level == .statusBar && !known.contains($0.windowNumber) })
-            else { print("✗ \(name): панелі немає"); return 1 }
+            var result: String??
+            var stored: [ReplacementRule] = []
+            overlay.edit(wrong, suggest: { ReplacementSuggestions.make(from: wrong, to: $0, existing: stored) },
+                         save: { stored += $0 }) { result = .some($0) }
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.level == .statusBar && !known.contains($0.windowNumber) }),
+                  let editor = overlay.model.editor else { print("✗ \(name): панелі немає"); return 1 }
+            func titles(_ rules: [ReplacementRule]) -> [String] { rules.map { "\($0.from) → \($0.to)" } }
             wait(0.5)
-            key(window, 123, "\u{F702}", [.option, .shift, .numericPad, .function])
-            typed.forEach { key(window, 7, String($0)) }
+            key(window, 0, "a", .command)
+            right.forEach { key(window, 7, String($0)) }
             wait(0.8)
             snapshot(window, "\(name)-suggested")
-            let rules = overlay.model.editor?.suggestions ?? []
-            check("\(name): пропозиція «\(expected)»", rules.map { "\($0.from) → \($0.to)" }.joined() == expected)
-            key(window, 36, "\r", .command)
-            let text = "Треба перевірити оплату через " + typed
-            check("\(name): ⌘↵", result == (rules.isEmpty ? .insert(text) : .remember(text, rules)))
+            check("\(name): пропозиції \(expected)", titles(editor.suggestions) == expected)
+            let anchor = MenuAnchor()
+            let items = anchor.menu(for: editor).items
+            check("\(name): меню", items.first?.isEnabled == !expected.isEmpty && items.last?.title == "Скасувати"
+                && items.count == (expected.count > 1 ? 3 + expected.count : 3))
+            if name == "several" {
+                editor.showsHint = true
+                wait(0.3)
+                snapshot(window, "\(name)-hint")
+                editor.showsHint = false
+                // Стрілка справді відкриває меню над капсулою; воно на мить з'являється на екрані
+                var opened: NSRect?
+                let observer = NotificationCenter.default.addObserver(forName: NSMenu.didBeginTrackingNotification, object: nil, queue: nil) { note in
+                    let menu = note.object as? NSMenu
+                    let timer = Timer(timeInterval: 0.3, repeats: false) { _ in
+                        opened = NSApp.windows.first { $0.isVisible && $0.level == .popUpMenu }?.frame
+                        menu?.cancelTracking()
+                    }
+                    RunLoop.main.add(timer, forMode: .common)
+                }
+                for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                    NSEvent.mouseEvent(with: type, location: NSPoint(x: 527, y: 42), modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)
+                        .map { NSApp.postEvent($0, atStart: false) }
+                }
+                wait(1)
+                NotificationCenter.default.removeObserver(observer)
+                print("меню:", opened.map { "\($0)" } ?? "немає", "панель:", window.frame, "екран:", window.screen?.visibleFrame ?? .zero)
+                check("\(name): стрілка відкриває меню", opened.map { menu in
+                    // Кнопка лишається видною: меню вище за неї
+                    menu.minY >= window.frame.minY + 54 && window.screen?.frame.contains(menu) == true
+                } ?? false)
+                check("\(name): після меню клавіатура в капсулі", window.isKeyWindow && result == nil)
+            }
+            // «і» — та сама клавіша в українській розкладці
+            key(window, 1, "і", .command)
+            wait(0.4)
+            snapshot(window, "\(name)-saved")
+            check("\(name): ⌘S зберігає й не вставляє", titles(stored) == expected && result == nil && editor.text == right)
+            check("\(name): після збереження", editor.saved == !expected.isEmpty && editor.suggestions.isEmpty)
+            key(window, 1, "і", .command)
+            check("\(name): повторне ⌘S не дублює", stored.count == expected.count)
+            key(window, 36, "\r")
+            check("\(name): ↵ вставляє", result == .some(right))
             overlay.hide()
             wait(0.6)
         }
