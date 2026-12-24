@@ -24,22 +24,17 @@ struct TinyASRPack: Identifiable, Hashable {
     /// Нюношк у whisper — окрема мова, у TinyASR — різновид норвезької
     private static func packCode(_ language: String) -> String { language == "nn" ? "no" : language }
 
+    /// Мови, які можна вибрати для диктування: пакет із норвезькою знає й нюношк
+    var dictationLanguages: [String] { languages + (languages.contains("no") ? ["nn"] : []) }
+
     /// Назви мов українською: «Англійська, Російська, Українська»
-    var languageNames: [String] { languages.map(Self.name) }
+    var languageNames: [String] { languages.map(DictationLanguage.name) }
 
     /// Коротка назва для списку моделей: у деяких пакетах сім мов
     var title: String {
         let names = languageNames
         let list = names.prefix(3).joined(separator: ", ") + (names.count > 3 ? " і ще \(names.count - 3)" : "")
         return "TinyASR · \(list)"
-    }
-
-    private static let locale = Locale(identifier: "uk_UA")
-
-    /// Не DictationLanguage.name: киргизької, курдської й орія whisper не знає
-    private static func name(_ code: String) -> String {
-        let name = locale.localizedString(forLanguageCode: code) ?? code
-        return name.prefix(1).uppercased() + name.dropFirst()
     }
 
     static func pack(at path: String) -> TinyASRPack? {

@@ -196,6 +196,10 @@ extension Transcriber: SpeechEngine {
 
     static let modelPathKey = "modelPath"
 
+    static func languages(model path: String) -> [String] {
+        (0...whisper_lang_max_id()).compactMap { whisper_lang_str($0).map { String(cString: $0) } }
+    }
+
     static var defaultModelPath: String {
         // Повна large-v3 помітно точніша для української, ніж turbo; turbo — удвічі швидша
         Settings.modelsDirectory.appendingPathComponent("ggml-large-v3-q5_0.bin").path

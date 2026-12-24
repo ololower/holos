@@ -209,7 +209,7 @@ extension TinyASREngine {
     static let id = "tinyasr"
     static let name = "TinyASR"
     static let summary = "Найлегший: 30–40 МБ. Часто пропускає вставні слова («ну», «типу»). Мову краще вибрати, а не лишати автовизначення."
-    static let options: [EngineOption] = [prompt, .livePreview, .warmUp]
+    static let options: [EngineOption] = [prompt, .warmUp]
 
     static let prompt = EngineOption(
         id: "prompt", title: "Підказка",
@@ -229,8 +229,13 @@ extension TinyASREngine {
         TinyASRPack.pack(at: path)?.title ?? (path as NSString).lastPathComponent
     }
 
-    static func supports(language: String, model path: String) -> Bool {
-        TinyASRPack.pack(at: path)?.supports(language) ?? true
+    /// Незнайомий пакет міг бути для будь-яких мов
+    static func languages(model path: String) -> [String] {
+        TinyASRPack.pack(at: path)?.dictationLanguages ?? catalogLanguages
+    }
+
+    static var catalogLanguages: [String] {
+        TinyASRPack.all.flatMap(\.dictationLanguages)
     }
 
     static func installedModel(for language: String) -> String? {

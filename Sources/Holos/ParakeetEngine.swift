@@ -40,8 +40,14 @@ final class ParakeetEngine: LivePreviewEngine {
     static let id = "parakeet"
     static let name = "Parakeet"
     static let summary = "Найточніший для української, 0,6 ГБ. Мову визначає сам; для термінів є «Заміни»."
-    static let options: [EngineOption] = [.livePreview, .warmUp]
+    static let options: [EngineOption] = [.warmUp]
     static let modelPathKey = "parakeetModelPath"
+
+    /// 25 європейських мов v3; ultra донавчено на ній
+    static func languages(model path: String) -> [String] {
+        ["bg", "cs", "da", "de", "el", "en", "es", "et", "fi", "fr", "hr", "hu", "it", "lt", "lv", "mt", "nl",
+         "pl", "pt", "ro", "ru", "sk", "sl", "sv", "uk"]
+    }
 
     /// ultra, якщо завантажена (точніша), інакше v3
     static var defaultModelPath: String {

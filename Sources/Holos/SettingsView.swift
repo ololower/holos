@@ -93,6 +93,25 @@ private struct LevelMeter: View {
     }
 }
 
+/// Вибрана модель не знає мови диктування. Якщо в рушія є каталог, іншу модель можна взяти просто звідси
+private struct LanguageMismatchRow: View {
+    @ObservedObject private var settings = Settings.shared
+    @State private var choosing = false
+
+    var body: some View {
+        LabeledContent {
+            if settings.engine.catalog != nil {
+                Button("Завантажити…") { choosing = true }
+            }
+        } label: {
+            Label("\(settings.engine.name): мови «\(DictationLanguage.name(for: settings.language))» у моделі немає",
+                  systemImage: "exclamationmark.triangle.fill")
+                .foregroundStyle(.orange)
+        }
+        .sheet(isPresented: $choosing) { settings.engine.catalog?.view { choosing = false } }
+    }
+}
+
 // MARK: - Загальні
 
 struct GeneralPane: View {
@@ -128,10 +147,22 @@ struct GeneralPane: View {
                 Picker("Мова", selection: $settings.language) {
                     Text("Автовизначення").tag(DictationLanguage.auto)
                     Divider()
-                    ForEach(DictationLanguage.pinned) { Text($0.name).tag($0.code) }
+                    ForEach(languages.top) { Text($0.name).tag($0.code) }
                     Divider()
-                    ForEach(DictationLanguage.others) { Text($0.name).tag($0.code) }
+                    ForEach(languages.others) { Text($0.name).tag($0.code) }
+                    if !languages.downloadable.isEmpty {
+                        Section("Потрібна інша модель") {
+                            ForEach(languages.downloadable) { Text($0.name).tag($0.code) }
+                        }
+                    }
                 }
+                if settings.modelLacksLanguage { LanguageMismatchRow() }
+                DescribedToggle(title: "Текст під час диктування",
+                                description: showsLiveText
+                                    ? "Слова з'являються внизу екрана, поки ви говорите. На точність не впливає."
+                                    : "\(settings.engine.name) не встигає розпізнавати під час запису. Працює з іншими моделями.",
+                                isOn: $settings.livePreview)
+                    .disabled(!showsLiveText)
                 Toggle("Звук на початку й у кінці запису", isOn: $settings.playSounds)
                     .toggleStyle(.switch)
             } header: {
@@ -184,8 +215,13 @@ struct GeneralPane: View {
             }
         }
         .formStyle(.grouped)
-        .frame(width: paneWidth, height: needsPermissions ? 690 : 550)
+        .frame(width: paneWidth)
+        .fixedSize(horizontal: false, vertical: true)
     }
+
+    private var languages: LanguageChoices { settings.languageChoices }
+
+    private var showsLiveText: Bool { settings.engine is LivePreviewEngine.Type }
 
     private var needsPermissions: Bool {
         !status.microphoneAllowed || !status.accessibilityAllowed
@@ -363,16 +399,7 @@ struct RecognitionPane: View {
                 } label: {
                     modelStatus
                 }
-                if settings.modelLacksLanguage {
-                    LabeledContent {
-                        if settings.engine.catalog != nil {
-                            Button("Вибрати…") { catalog = settings.engine }
-                        }
-                    } label: {
-                        Label("Модель не знає мови «\(DictationLanguage.name(for: settings.language))»", systemImage: "exclamationmark.triangle.fill")
-                            .foregroundStyle(.orange)
-                    }
-                }
+                if settings.modelLacksLanguage { LanguageMismatchRow() }
             }
 
             Section {

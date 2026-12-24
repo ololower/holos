@@ -97,6 +97,11 @@ final class Settings: ObservableObject {
         didSet { defaults.set(handsFree, forKey: "handsFree") }
     }
 
+    /// Показувати текст, поки триває запис. Діє з рушіями, які встигають (LivePreviewEngine)
+    @Published var livePreview: Bool {
+        didSet { defaults.set(livePreview, forKey: "livePreview") }
+    }
+
     /// Заміни після розпізнавання (див. Replacements)
     @Published var replacementRules: [ReplacementRule] {
         didSet { defaults.set(try? JSONEncoder().encode(replacementRules), forKey: "replacementRules") }
@@ -147,9 +152,13 @@ final class Settings: ObservableObject {
         options.save(for: engine, to: defaults)
     }
 
+    var languageChoices: LanguageChoices {
+        LanguageChoices(engine: engine, model: activeModelPath, selected: language)
+    }
+
     /// Вибрана модель не знає мови диктування
     var modelLacksLanguage: Bool {
-        language != DictationLanguage.auto && !engine.supports(language: language, model: activeModelPath)
+        language != DictationLanguage.auto && !engine.languages(model: activeModelPath).contains(language)
     }
 
     /// Мову змінили на ту, якої вибрана модель не знає, — беремо завантажену модель того самого рушія, де вона є
@@ -212,6 +221,9 @@ final class Settings: ObservableObject {
         playSounds = defaults.object(forKey: "playSounds") as? Bool ?? true
         keepJournal = defaults.bool(forKey: "keepJournal")
         journalPath = defaults.string(forKey: "journalPath") ?? Journal.defaultDirectory.path
+        // У 1.13 перемикач був окремий для кожного рушія, до того — під старим ключем
+        livePreview = ["livePreview", "engine.\(defaults.string(forKey: "engine") ?? "").livePreview", "experimentalLivePreview"]
+            .lazy.compactMap { [defaults] in defaults.object(forKey: $0) as? Bool }.first ?? false
         handsFree = defaults.object(forKey: "handsFree") as? Bool ?? true
         // Налаштування, які прибрано
         for key in ["keepMicrophoneWarm", "experimentalFastLongPhrases", "correctionServer", "correctionModel",

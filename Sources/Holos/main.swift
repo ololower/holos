@@ -96,9 +96,12 @@ if let i = CommandLine.arguments.firstIndex(of: "--record"), i + 1 < CommandLine
     exit(SelfTest.record(seconds: seconds, deviceUID: uid ?? Settings.shared.microphoneUID))
 }
 
-// Список мов, які підтримує whisper: Holos --languages
+// Мови вибраної моделі: Holos --languages [--engine tinyasr|parakeet|whisper]
 if CommandLine.arguments.contains("--languages") {
-    DictationLanguage.all.forEach { print("\($0.code)\t\($0.name)") }
+    let i = CommandLine.arguments.firstIndex(of: "--engine")
+    let name = i.flatMap { $0 + 1 < CommandLine.arguments.count ? CommandLine.arguments[$0 + 1] : nil }
+    let engine = SpeechEngines.named(name) ?? Settings.shared.engine
+    DictationLanguage.sorted(engine.languages(model: Settings.shared.modelPath(for: engine))).forEach { print("\($0.code)\t\($0.name)") }
     exit(0)
 }
 

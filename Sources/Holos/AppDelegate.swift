@@ -34,7 +34,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var cancellables = Set<AnyCancellable>()
     private var permissionTimer: Timer?
     private var maxDurationTimer: Timer?
-    /// Текст під час диктування (EngineOption.livePreview): чернетка раз на `previewInterval`, поки йде запис
+    /// Текст під час диктування (Settings.livePreview): чернетка раз на `previewInterval`, поки йде запис
     private var previewTimer: Timer?
     private var previewInFlight = false
     /// Поточний запис показує текст — тоді й готовий текст видно в картці
@@ -420,7 +420,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Вставляється не чернетка, а розпізнане з усього запису, як і без цього режиму
     private func startPreview() {
         let options = settings.options(for: settings.engine)
-        let previewEngine = options.isOn(.livePreview) ? engine as? LivePreviewEngine : nil
+        let previewEngine = settings.livePreview ? engine as? LivePreviewEngine : nil
         previewActive = previewEngine != nil
         overlay.model.beginRecording(liveMode: previewActive)
         guard let previewEngine else { return }
@@ -572,18 +572,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let action = #selector(selectLanguage(_:))
         languageMenu.addItem(choice("Автовизначення", DictationLanguage.auto, selected: selected == DictationLanguage.auto, action: action))
         languageMenu.addItem(.separator())
-        var top = DictationLanguage.pinned
-        // Вибрану з «Інших мов» теж показуємо тут, щоб одразу було видно, яка зараз
-        if let current = DictationLanguage.others.first(where: { $0.code == selected }) { top.append(current) }
-        for language in top {
+        let choices = settings.languageChoices
+        for language in choices.top {
             languageMenu.addItem(choice(language.name, language.code, selected: language.code == selected, action: action))
         }
-        languageMenu.addItem(.separator())
-        let others = NSMenu()
-        for language in DictationLanguage.others {
-            others.addItem(choice(language.name, language.code, selected: language.code == selected, action: action))
+        for (title, languages) in [("Інші мови", choices.others), ("Потрібна інша модель", choices.downloadable)] where !languages.isEmpty {
+            languageMenu.addItem(.separator())
+            let submenu = NSMenu()
+            languages.forEach { submenu.addItem(choice($0.name, $0.code, selected: false, action: action)) }
+            languageMenu.addItem(submenuItem(title, submenu))
         }
-        languageMenu.addItem(submenuItem("Інші мови", others))
     }
 
     private func fillTriggerKeyMenu() {
@@ -709,6 +707,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func selectLanguage(_ sender: NSMenuItem) {
         guard let code = sender.representedObject as? String else { return }
         settings.language = code
+        settings.useModelForLanguage()
+        // Для цієї мови потрібна інша модель — там видно, де її взяти
+        if settings.modelLacksLanguage { settingsWindow.show(.general) }
     }
 
     @objc private func selectTriggerKey(_ sender: NSMenuItem) {

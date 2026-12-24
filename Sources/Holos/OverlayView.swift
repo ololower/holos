@@ -85,7 +85,7 @@ final class OverlayModel: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
     }
 
-    /// Текст під час диктування (EngineOption.livePreview). Його ніби пише невидиме перо: літери проступають
+    /// Текст під час диктування (Settings.livePreview). Його ніби пише невидиме перо: літери проступають
     /// одна за одною, а те, що лишилося з попередньої чернетки, стоїть спокійно
     @Published private(set) var liveWords: [LiveWord] = []
     /// Запис з текстом: замість пігулки — одна капсула з індикатором ліворуч і текстом

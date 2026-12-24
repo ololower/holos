@@ -29,8 +29,10 @@ protocol SpeechEngine: AnyObject {
     static func isModel(_ path: String) -> Bool
     static func installedModels() -> [String]
     static func title(forModel path: String) -> String
-    /// Модель розуміє мову (код як у DictationLanguage)
-    static func supports(language: String, model path: String) -> Bool
+    /// Мови, які знає модель (коди ISO 639, як у DictationLanguage)
+    static func languages(model path: String) -> [String]
+    /// Мови всіх моделей із `catalog`, зокрема ще не завантажених
+    static var catalogLanguages: [String] { get }
     /// Завантажена модель із цією мовою; nil — немає або рушієві це байдуже
     static func installedModel(for language: String) -> String?
     /// Власний вибір моделі рушія, наприклад каталог із завантаженням
@@ -51,7 +53,7 @@ extension SpeechEngine {
     static var isAvailable: Bool { true }
     static var modelPathKey: String { "engine.\(id).modelPath" }
     static var catalog: ModelCatalog? { nil }
-    static func supports(language: String, model path: String) -> Bool { true }
+    static var catalogLanguages: [String] { [] }
     static func installedModel(for language: String) -> String? { nil }
 
     /// Усе в теці моделей, що рушій упізнає; недокачане (.part) пропускається
@@ -63,8 +65,8 @@ extension SpeechEngine {
     }
 }
 
-/// Рушій, досить швидкий, щоб показувати текст, поки триває запис. Викликати з тієї самої черги.
-/// Щоб це можна було ввімкнути, в `options` має бути `.livePreview`.
+/// Рушій, досить швидкий, щоб показувати текст, поки триває запис (Settings.livePreview).
+/// Викликати з тієї самої черги.
 protocol LivePreviewEngine: SpeechEngine {
     /// Перед кожним новим записом
     func resetPreview()
@@ -108,17 +110,12 @@ struct EngineOption: Identifiable {
     var legacyKey: String?
 }
 
-/// Опції, які виконує сам застосунок, а не рушій. Рушій лише оголошує, що вони для нього мають сенс
+/// Опція, яку виконує сам застосунок, а не рушій. Рушій лише оголошує, що вона для нього має сенс
 extension EngineOption {
     static let warmUp = EngineOption(
         id: "warmUp", title: "Прогрівати після запуску",
         note: "Перше диктування після оновлення чи перезавантаження Mac не чекає на підготовку моделі.",
         control: .toggle(default: false), legacyKey: "experimentalWarmUp")
-
-    static let livePreview = EngineOption(
-        id: "livePreview", title: "Текст під час диктування",
-        note: "Видно слова, які модель уже почула. Вставляється текст, розпізнаний з усього запису, тож точність та сама.",
-        control: .toggle(default: false), legacyKey: "experimentalLivePreview")
 }
 
 /// Значення опцій одного рушія. Чого тут немає — те типове
