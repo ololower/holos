@@ -275,6 +275,102 @@ enum SelfTest {
         return 0
     }
 
+    /// Контракт дій у капсулі. Без вікна, тож клавіатури не забирає
+    @MainActor
+    static func checkActions() -> Int32 {
+        _ = NSApplication.shared
+        var failed = false
+        func check(_ name: String, _ ok: Bool) {
+            print(ok ? "✓" : "✗", name)
+            failed = failed || !ok
+        }
+        /// Дія, яка відповідає, коли скаже тест
+        final class Probe: EditorAction {
+            static let id = "probe"
+            var inputs: [ActionInput] = []
+            var finish: ((ActionResult) -> Void)?
+            var enabled = true
+            func offer(for input: ActionInput) -> ActionOffer { ActionOffer(title: "Проба", isEnabled: enabled) }
+            func run(_ input: ActionInput, items: [ActionItem], finish: @escaping (ActionResult) -> Void) {
+                inputs.append(input)
+                self.finish = finish
+            }
+        }
+        func view(_ editor: InlineEditor) -> NSTextView { editor.scrollView.documentView as! NSTextView }
+        func type(_ text: String, in editor: InlineEditor) {
+            view(editor).insertText(text, replacementRange: NSRange(location: 0, length: (editor.text as NSString).length))
+            editor.refreshOffers()
+        }
+
+        let catalog = ActionCatalog.all(settings: .shared)
+        let shortcuts = catalog.compactMap(\.shortcut)
+        check("каталог: назви не повторюються", Set(catalog.map(\.id)).count == catalog.count)
+        check("каталог: сполучення вільні й не повторюються", shortcuts.allSatisfy { s in
+            !ActionCatalog.reserved.contains(s) && shortcuts.filter { $0 == s }.count == 1
+        })
+
+        let probe = Probe()
+        let editor = InlineEditor("один два три", actions: [probe], language: "uk")
+        view(editor).setSelectedRange(NSRange(location: 5, length: 3))
+        editor.run(probe)
+        check("вхід: текст, виділення, оригінал, мова",
+              probe.inputs == [ActionInput(text: "один два три", selection: "два", original: "один два три", language: "uk")])
+        check("поки працює — видно назву", editor.status == .running("Проба"))
+        editor.run(probe)
+        check("друга дія чекає на першу", probe.inputs.count == 1)
+        probe.finish?(.replace("2"))
+        check("заміна лише виділеного", editor.text == "один 2 три" && editor.status == nil)
+        probe.finish?(.replace("ще раз"))
+        check("повторна відповідь нічого не робить", editor.text == "один 2 три")
+        view(editor).setSelectedRange(NSRange(location: 0, length: 0))
+        editor.run(probe)
+        let first = probe.finish
+        probe.finish?(.message("Так"))
+        editor.run(probe)
+        first?(.message("Ще раз"))
+        check("запізніла відповідь не завершує наступної дії", editor.status == .running("Проба"))
+        check("без виділення — nil, оригінал лишається", probe.inputs.last?.selection == nil && probe.inputs.last?.original == "один два три")
+        probe.finish?(.replace("усе нове"))
+        check("заміна всього тексту", editor.text == "усе нове")
+        editor.run(probe)
+        type("правлю далі", in: editor)
+        probe.finish?(.replace("старе"))
+        check("текст змінили тим часом — не затираємо", editor.text == "правлю далі" && editor.status == .failed("Текст уже змінено"))
+        editor.run(probe)
+        probe.finish?(.failure("Немає мережі"))
+        check("помилку видно", editor.status == .failed("Немає мережі"))
+        probe.enabled = false
+        let count = probe.inputs.count
+        editor.run(probe)
+        check("недоступна дія не запускається", probe.inputs.count == count)
+        probe.enabled = true
+        editor.run(probe)
+        editor.finish()
+        probe.finish?(.replace("пізно"))
+        check("після вставки результат ігнорується", editor.text == "правлю далі")
+
+        // Дві дії разом: пропозиція однієї не ховає результату іншої
+        var stored: [ReplacementRule] = []
+        let save = SaveReplacementsAction(existing: { stored }, save: { stored += $0 })
+        let both = InlineEditor("Треба перевірити страйп і філамент", actions: [probe, save])
+        type("Треба перевірити Stripe і Filament", in: both)
+        check("видно пропозицію другої дії", both.highlighted?.action === save && both.highlighted?.offer.items.count == 2)
+        both.run(probe)
+        probe.finish?(.message("Готово"))
+        check("результат видно попри пропозицію", both.status == .done("Готово"))
+        let menu = both.menu.menu(for: both)
+        check("меню: обидві дії, частини, «Скасувати»", menu.items.map(\.title)
+            == ["Проба", "Зберегти заміни", "страйп → Stripe", "філамент → Filament", "", "Скасувати"])
+        menu.performActionForItem(at: 3)
+        check("меню: зберігає лише вибране", stored.map(\.to) == ["Filament"])
+        check("після однієї з двох видно другу", both.status == nil && both.highlighted?.offer.items.map(\.title) == ["страйп → Stripe"])
+        both.run(save)
+        check("потім «Збережено»", stored.map(\.to) == ["Filament", "Stripe"] && both.status == .done("Збережено"))
+        both.run(save)
+        check("більше нічого зберігати", stored.count == 2)
+        return failed ? 1 : 0
+    }
+
     /// Запис сполучення й справжнє спрацювання системної гарячої клавіші
     @MainActor
     static func checkShortcuts() -> Int32 {
@@ -596,8 +692,7 @@ enum SelfTest {
             let known = Set(NSApp.windows.map(\.windowNumber))
             var result: String??
             var stored: [ReplacementRule] = []
-            overlay.edit(wrong, suggest: { ReplacementSuggestions.make(from: wrong, to: $0, existing: stored) },
-                         save: { stored += $0 }) { result = .some($0) }
+            overlay.edit(wrong, actions: [SaveReplacementsAction(existing: { stored }, save: { stored += $0 })]) { result = .some($0) }
             guard let window = NSApp.windows.first(where: { $0.isVisible && $0.level == .statusBar && !known.contains($0.windowNumber) }),
                   let editor = overlay.model.editor else { print("✗ \(name): панелі немає"); return 1 }
             func titles(_ rules: [ReplacementRule]) -> [String] { rules.map { "\($0.from) → \($0.to)" } }
@@ -606,10 +701,13 @@ enum SelfTest {
             right.forEach { key(window, 7, String($0)) }
             wait(0.8)
             snapshot(window, "\(name)-suggested")
-            check("\(name): пропозиції \(expected)", titles(editor.suggestions) == expected)
+            check("\(name): пропозиції \(expected)", (editor.highlighted?.offer.items.map(\.title) ?? []) == expected)
             let anchor = MenuAnchor()
             let items = anchor.menu(for: editor).items
             check("\(name): меню", items.first?.isEnabled == !expected.isEmpty && items.last?.title == "Скасувати"
+                && items.first?.title == (expected.count == 1 ? "Зберегти заміну" : "Зберегти заміни")
+                && items.first?.keyEquivalent == "s" && items.first?.keyEquivalentModifierMask == .command
+                && (expected.count < 2 || items[1...expected.count].map(\.title) == expected)
                 && items.count == (expected.count > 1 ? 3 + expected.count : 3))
             if name == "several" {
                 editor.showsHint = true
@@ -653,7 +751,7 @@ enum SelfTest {
             wait(0.4)
             snapshot(window, "\(name)-saved")
             check("\(name): ⌘S зберігає й не вставляє", titles(stored) == expected && result == nil && editor.text == right)
-            check("\(name): після збереження", editor.saved == !expected.isEmpty && editor.suggestions.isEmpty)
+            check("\(name): після збереження", editor.status == (expected.isEmpty ? nil : .done("Збережено")) && editor.highlighted == nil)
             key(window, 1, "і", .command)
             check("\(name): повторне ⌘S не дублює", stored.count == expected.count)
             key(window, 36, "\r")

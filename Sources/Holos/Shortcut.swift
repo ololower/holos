@@ -30,6 +30,9 @@ struct Shortcut: Codable, Equatable {
     /// «⌃⌥H»: модифікатори в тому порядку, що й у меню macOS
     var title: String { Self.symbols(flags) + Self.keyName(keyCode) }
 
+    /// Клавіша для пункту меню
+    var menuKey: String { Self.keyName(keyCode).lowercased() }
+
     static func symbols(_ flags: NSEvent.ModifierFlags) -> String {
         [(NSEvent.ModifierFlags.control, "⌃"), (.option, "⌥"), (.shift, "⇧"), (.command, "⌘")]
             .filter { flags.contains($0.0) }.map(\.1).joined()

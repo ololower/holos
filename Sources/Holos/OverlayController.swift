@@ -55,15 +55,13 @@ final class OverlayController {
 
     /// Капсула стає полем для правки: та, що вже на екрані, пігулка, що розгортається, або нова.
     /// `completion` отримує виправлений текст або nil, якщо скасовано; клавіатура на той час уже в програми.
-    /// `suggest` — які заміни запропонувати для виправленого тексту, `save` — зберегти їх (⌘S), правка триває.
-    func edit(_ text: String, suggest: ((String) -> [ReplacementRule])? = nil, save: (([ReplacementRule]) -> Void)? = nil,
+    /// `actions` — що ще, крім вставки, можна зробити з текстом; після дії правка триває.
+    func edit(_ text: String, actions: [EditorAction] = [], language: String = "auto",
               completion: @escaping (String?) -> Void) {
         pendingHide?.cancel()
         endEditing(nil)
         editing = completion
-        let editor = InlineEditor(text)
-        editor.suggest = suggest
-        editor.onSave = save
+        let editor = InlineEditor(text, actions: actions, language: language)
         editor.onInsert = { [weak self, weak editor] in self?.endEditing(editor?.text) }
         editor.onCancel = { [weak self] in self?.endEditing(nil) }
         if !panel.isVisible { moveToActiveScreen() }

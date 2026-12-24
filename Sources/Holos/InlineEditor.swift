@@ -2,7 +2,7 @@ import AppKit
 import SwiftUI
 
 /// Редагований текст просто в капсулі: той самий шрифт, ширина й висота рядка, що й у тексту під час
-/// диктування (LiveTextCard). ↵ — вставити, ⌘S — зберегти заміни, ⌘K — меню дій, ⌥↵ чи ⇧↵ — новий рядок, esc — скасувати.
+/// диктування (LiveTextCard). ↵ — вставити, ⌘K — меню дій (EditorAction), ⌘S — зберегти заміни, ⌥↵ чи ⇧↵ — новий рядок, esc — скасувати.
 final class InlineEditor: NSObject, NSTextViewDelegate, ObservableObject {
     let scrollView = NSScrollView()
     private let textView: EditorTextView
@@ -10,23 +10,28 @@ final class InlineEditor: NSObject, NSTextViewDelegate, ObservableObject {
     var onCancel: (() -> Void)? { didSet { textView.onCancel = onCancel } }
     /// Меню за стрілкою біля «Вставити»; відкривається й з клавіатури
     let menu = MenuAnchor()
-    /// Зберегти заміни; правка триває
-    var onSave: (([ReplacementRule]) -> Void)?
-    /// Заміни, які можна зберегти з цієї правки
-    @Published private(set) var suggestions: [ReplacementRule] = []
-    /// Щойно збережено, і нових пропозицій немає
-    @Published private(set) var saved = false
-    /// Курсор над пропозицією — замість неї видно, як зберегти
+    /// Дії з меню, у порядку показу; після кожної правка триває
+    let actions: [EditorAction]
+    private let original: String
+    private let language: String
+    /// Що дії пропонують для тексту, який у капсулі просто зараз; порядок той самий, що в `actions`
+    @Published private(set) var offers: [ActionOffer] = []
+    @Published private(set) var status: ActionStatus?
+    private var finished = false
+    /// Номер запуску: відповідь попередньої дії не сплутати з відповіддю нинішньої
+    private var runs = 0
+    /// Курсор над пропозицією — замість неї видно, як її виконати
     @Published var showsHint = false
-    /// Що запропонувати для виправленого тексту
-    var suggest: ((String) -> [ReplacementRule])?
     private var pendingSuggest: DispatchWorkItem?
     /// Змінилася висота тексту або прокрутка
     var onLayout: (() -> Void)?
 
     var text: String { textView.string }
 
-    init(_ text: String) {
+    init(_ text: String, actions: [EditorAction] = [], language: String = "auto") {
+        self.actions = actions
+        self.language = language
+        original = text
         // TextKit 1: висота рахується одразу, ще до появи у вікні
         let storage = NSTextStorage()
         let layout = NSLayoutManager()
@@ -66,8 +71,8 @@ final class InlineEditor: NSObject, NSTextViewDelegate, ObservableObject {
         storage.setAttributedString(NSAttributedString(string: text, attributes: attributes))
         textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         textView.delegate = self
-        textView.onSave = { [weak self] in self?.save() }
-        textView.onMenu = { [weak self] in self.map { $0.menu.showMenu(for: $0) } }
+        textView.onShortcut = { [weak self] in self?.command(for: $0) }
+        refreshOffers()
         textView.setAccessibilityLabel("Текст диктування")
 
         scrollView.drawsBackground = false
@@ -105,8 +110,8 @@ final class InlineEditor: NSObject, NSTextViewDelegate, ObservableObject {
         textView.isEditable = false
         textView.isSelectable = false
         pendingSuggest?.cancel()
+        finished = true
         onInsert = nil
-        onSave = nil
         onCancel = nil
     }
 
@@ -114,36 +119,84 @@ final class InlineEditor: NSObject, NSTextViewDelegate, ObservableObject {
         onLayout?()
         // Не після кожної літери: недописане слово миготіло б у підказці
         pendingSuggest?.cancel()
-        let work = DispatchWorkItem { [weak self] in self?.updateSuggestions() }
+        let work = DispatchWorkItem { [weak self] in self?.refreshOffers() }
         pendingSuggest = work
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: work)
     }
 
-    /// Пропозиції для тексту, який у капсулі просто зараз
-    func updateSuggestions() {
-        let new = suggest?(text) ?? []
-        if new.map(\.from) != suggestions.map(\.from) || new.map(\.to) != suggestions.map(\.to) { suggestions = new }
-        if !new.isEmpty { saved = false }
+    // MARK: - Дії
+
+    var input: ActionInput {
+        let range = textView.selectedRange()
+        return ActionInput(text: text, selection: range.length > 0 ? (text as NSString).substring(with: range) : nil,
+                           original: original, language: language)
     }
 
-    /// ⌘S: усі пропозиції для тексту, який у капсулі просто зараз; з меню можна зберегти й одну
-    func save(_ rules: [ReplacementRule]? = nil) {
-        updateSuggestions()
-        let rules = rules ?? suggestions
-        guard !rules.isEmpty, let onSave else { return }
-        onSave(rules)
-        updateSuggestions()
-        saved = suggestions.isEmpty
+    /// Перша дія, якій є що запропонувати: її видно ліворуч під текстом
+    var highlighted: (action: EditorAction, offer: ActionOffer)? {
+        zip(actions, offers).first { $0.1.isEnabled && !$0.1.items.isEmpty }.map { ($0.0, $0.1) }
+    }
+
+    func refreshOffers() {
+        let input = input
+        let new = actions.map { $0.offer(for: input) }
+        if new != offers { offers = new }
+        // З'явилася пропозиція — попередній результат уже прочитано
+        if highlighted != nil, status?.isRunning == false { status = nil }
+    }
+
+    /// `items` — вибрані частини; порожньо — усе, що дія пропонує
+    func run(_ action: EditorAction, items: [ActionItem] = []) {
+        refreshOffers()
+        guard !finished, status?.isRunning != true, let i = actions.firstIndex(where: { $0 === action }), offers[i].isEnabled else { return }
+        let input = input, range = textView.selectedRange()
+        status = .running(offers[i].title)
+        runs += 1
+        let number = runs
+        action.run(input, items: items) { [weak self] result in
+            guard let self, !self.finished, self.runs == number, self.status?.isRunning == true else { return }
+            self.show(result, of: action, input: input, range: range)
+        }
+    }
+
+    private func show(_ result: ActionResult, of action: EditorAction, input: ActionInput, range: NSRange) {
+        switch result {
+        case .message(let text):
+            status = nil
+            refreshOffers()
+            // Збережено одну заміну з двох — видно другу, а не «Збережено»
+            if highlighted?.action !== action { status = .done(text) }
+        case .failure(let text):
+            status = .failed(text)
+        case .replace(let new):
+            // Поки дія працювала, текст правили далі — чужої роботи не затираємо
+            guard text == input.text else { return status = .failed("Текст уже змінено") }
+            status = nil
+            textView.insertText(new, replacementRange: input.selection == nil ? NSRange(location: 0, length: (text as NSString).length) : range)
+            refreshOffers()
+        }
+    }
+
+    /// Що робить сполучення клавіш; nil — нічого, хай обробляє саме поле
+    private func command(for shortcut: Shortcut) -> (() -> Void)? {
+        if shortcut == ActionCatalog.menuShortcut { return { [self] in menu.showMenu(for: self) } }
+        return actions.first { $0.shortcut == shortcut }.map { action in { [self] in run(action) } }
     }
 
     @objc private func scrolled() { onLayout?() }
 }
 
+/// Що сталося з останньою дією
+enum ActionStatus: Equatable {
+    case running(String), done(String), failed(String)
+
+    var isRunning: Bool { if case .running = self { true } else { false } }
+}
+
 private final class EditorTextView: NSTextView {
     var onInsert: (() -> Void)?
     var onCancel: (() -> Void)?
-    var onSave: (() -> Void)?
-    var onMenu: (() -> Void)?
+    var onShortcut: ((Shortcut) -> (() -> Void)?)?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -155,9 +208,8 @@ private final class EditorTextView: NSTextView {
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
         // За кодом клавіші: в українській розкладці на S — «і», на K — «л»
-        if isEditable, event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
-           let action = [1: onSave, 40: onMenu][event.keyCode] {
-            if !event.isARepeat { action?() }
+        if isEditable, let command = onShortcut?(Shortcut(keyCode: event.keyCode, flags: event.modifierFlags)) {
+            if !event.isARepeat { command() }
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -189,54 +241,36 @@ struct InlineEditorView: NSViewRepresentable {
     func updateNSView(_ view: NSScrollView, context: Context) {}
 }
 
-/// Рядок під текстом. Головна дія одна — вставити; решта в меню за стрілкою. Виправили слово — ліворуч тихо
-/// з'являється заміна, яку можна зберегти
+/// Рядок під текстом. Головна дія одна — вставити; решта в меню за стрілкою. Ліворуч тихо з'являється те,
+/// що дія пропонує («страйп → Stripe»), або її результат
 struct EditorActions: View {
     @ObservedObject var editor: InlineEditor
 
     var body: some View {
         HStack(spacing: 12) {
-            SuggestionLabel(editor: editor)
+            ActionLabel(editor: editor)
             Spacer(minLength: 0)
             InsertButton(editor: editor)
         }
-        .animation(.easeOut(duration: 0.2), value: editor.suggestions)
-        .animation(.easeOut(duration: 0.2), value: editor.saved)
+        .animation(.easeOut(duration: 0.2), value: editor.offers)
+        .animation(.easeOut(duration: 0.2), value: editor.status)
     }
 
     /// «страйп → Stripe»; під курсором — як зберегти; після ⌘S — «Збережено»
-    private struct SuggestionLabel: View {
+    private struct ActionLabel: View {
         @ObservedObject var editor: InlineEditor
 
         var body: some View {
             Group {
-                if let first = editor.suggestions.first {
-                    let count = editor.suggestions.count
-                    // Під курсором змінюється лише напис: ширина та сама, тож нічого не стрибає
-                    ZStack(alignment: .leading) {
-                        HStack(spacing: 4) {
-                            Text(first.from + " → ") + Text(first.to).foregroundStyle(Color.white.opacity(0.8))
-                            if count > 1 { Text("і ще \(count - 1)").fixedSize() }
-                        }
-                            .opacity(editor.showsHint ? 0 : 1)
-                        if editor.showsHint {
-                            Text("Натисніть ⌘S, щоб зберегти").foregroundStyle(Color.white.opacity(0.8)).fixedSize()
-                        }
-                    }
-                    .frame(minWidth: 180, minHeight: 24, alignment: .leading)
-                    .contentShape(.rect)
-                    .onHover { editor.showsHint = $0 }
-                    .onTapGesture { editor.save() }
-                    .accessibilityElement(children: .ignore)
-                    .accessibilityAddTraits(.isButton)
-                    .accessibilityLabel("Зберегти заміну: " + editor.suggestions.map { "\($0.from) на \($0.to)" }.joined(separator: ", "))
-                    .accessibilityAction { editor.save() }
-                } else if editor.saved {
-                    HStack(spacing: 5) {
-                        Image(systemName: "checkmark").font(.system(size: 10, weight: .semibold))
-                        Text("Збережено")
-                    }
-                        .foregroundStyle(RGB(0.34, 0.84, 0.5).color)
+                switch editor.status {
+                case .running(let title):
+                    Text(title + "…")
+                case .done(let text):
+                    result(text, icon: "checkmark", color: RGB(0.34, 0.84, 0.5))
+                case .failed(let text):
+                    result(text, icon: "exclamationmark", color: RGB(1, 0.55, 0.45))
+                case nil:
+                    if let (action, offer) = editor.highlighted { proposal(offer, of: action) }
                 }
             }
             .font(.system(size: 12))
@@ -245,6 +279,37 @@ struct EditorActions: View {
             .truncationMode(.middle)
             .padding(.leading, 24)
             .transition(.opacity)
+        }
+
+        private func proposal(_ offer: ActionOffer, of action: EditorAction) -> some View {
+            // Під курсором змінюється лише напис: ширина та сама, тож нічого не стрибає
+            ZStack(alignment: .leading) {
+                HStack(spacing: 4) {
+                    Text(offer.items[0].lead) + Text(offer.items[0].main).foregroundStyle(Color.white.opacity(0.8))
+                    if offer.items.count > 1 { Text("і ще \(offer.items.count - 1)").fixedSize() }
+                }
+                .opacity(editor.showsHint ? 0 : 1)
+                if editor.showsHint {
+                    Text((action.shortcut.map { "Натисніть \($0.title), щоб " } ?? "Клацніть, щоб ") + offer.purpose)
+                        .foregroundStyle(Color.white.opacity(0.8)).fixedSize()
+                }
+            }
+            .frame(minWidth: 180, minHeight: 24, alignment: .leading)
+            .contentShape(.rect)
+            .onHover { editor.showsHint = $0 }
+            .onTapGesture { editor.run(action) }
+            .accessibilityElement(children: .ignore)
+            .accessibilityAddTraits(.isButton)
+            .accessibilityLabel(offer.title + ": " + offer.items.map(\.spoken).joined(separator: ", "))
+            .accessibilityAction { editor.run(action) }
+        }
+
+        private func result(_ text: String, icon: String, color: RGB) -> some View {
+            HStack(spacing: 5) {
+                Image(systemName: icon).font(.system(size: 10, weight: .semibold))
+                Text(text)
+            }
+            .foregroundStyle(color.color)
         }
     }
 
@@ -326,29 +391,29 @@ struct EditorActions: View {
 /// Меню дій. NSMenu, а не Menu: той малює власну кнопку й не дає розкрити меню від краю капсули
 final class MenuAnchor: NSObject {
     let view = NSView()
-    private weak var editor: InlineEditor?
 
     func menu(for editor: InlineEditor) -> NSMenu {
-        self.editor = editor
-        editor.updateSuggestions()
-        let rules = editor.suggestions
+        editor.refreshOffers()
         let menu = NSMenu()
         menu.autoenablesItems = false
         menu.appearance = NSAppearance(named: .darkAqua)
-        let save = item(rules.count == 1 ? "Зберегти заміну" : "Зберегти заміни", #selector(saveAll), key: "s", .command)
-        save.isEnabled = !rules.isEmpty
-        menu.addItem(save)
-        // Кілька замін — можна зберегти й одну
-        if rules.count > 1 {
-            for rule in rules {
-                let single = item("\(rule.from) → \(rule.to)", #selector(saveOne), key: "", [])
-                single.representedObject = rule
+        for (action, offer) in zip(editor.actions, editor.offers) {
+            let main = item(offer.title, action.shortcut) { [weak editor] in editor?.run(action) }
+            main.isEnabled = offer.isEnabled
+            menu.addItem(main)
+            // Кілька частин — можна виконати й одну
+            guard offer.items.count > 1 else { continue }
+            for part in offer.items {
+                let single = item(part.title, nil) { [weak editor] in editor?.run(action, items: [part]) }
                 single.indentationLevel = 1
                 menu.addItem(single)
             }
         }
-        menu.addItem(.separator())
-        menu.addItem(item("Скасувати", #selector(cancel), key: "\u{1b}", []))
+        if !editor.actions.isEmpty { menu.addItem(.separator()) }
+        let cancel = item("Скасувати", nil) { [weak editor] in editor?.onCancel?() }
+        cancel.keyEquivalent = "\u{1b}"
+        cancel.keyEquivalentModifierMask = []
+        menu.addItem(cancel)
         return menu
     }
 
@@ -358,16 +423,15 @@ final class MenuAnchor: NSObject {
         menu.popUp(positioning: nil, at: NSPoint(x: view.bounds.maxX - menu.size.width, y: view.bounds.maxY + 6 + menu.size.height), in: view)
     }
 
-    private func item(_ title: String, _ action: Selector, key: String, _ modifiers: NSEvent.ModifierFlags) -> NSMenuItem {
-        let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
-        item.keyEquivalentModifierMask = modifiers
+    private func item(_ title: String, _ shortcut: Shortcut?, run: @escaping () -> Void) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: #selector(choose), keyEquivalent: shortcut?.menuKey ?? "")
+        item.keyEquivalentModifierMask = shortcut?.flags ?? []
+        item.representedObject = run
         item.target = self
         return item
     }
 
-    @objc private func saveAll() { editor?.save() }
-    @objc private func saveOne(_ sender: NSMenuItem) { (sender.representedObject as? ReplacementRule).map { editor?.save([$0]) } }
-    @objc private func cancel() { editor?.onCancel?() }
+    @objc private func choose(_ sender: NSMenuItem) { (sender.representedObject as? () -> Void)?() }
 }
 
 private struct MenuAnchorView: NSViewRepresentable {

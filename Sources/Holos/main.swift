@@ -121,6 +121,11 @@ if CommandLine.arguments.contains("--suggest-replacements") {
     exit(0)
 }
 
+// Контракт дій у капсулі: --check-actions
+if CommandLine.arguments.contains("--check-actions") {
+    exit(MainActor.assumeIsolated { SelfTest.checkActions() })
+}
+
 // Сполучення клавіш: --check-shortcuts
 if CommandLine.arguments.contains("--check-shortcuts") {
     exit(MainActor.assumeIsolated { SelfTest.checkShortcuts() })

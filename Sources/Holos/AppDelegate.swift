@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var journalEntry: (entry: Journal.Entry, samples: [Float])?
     private let hotkey = HotkeyMonitor()
     private lazy var overlay = OverlayController()
+    private lazy var actions = ActionCatalog.all(settings: settings)
     /// Уся робота з моделями — лише в цій черзі
     private let work = DispatchQueue(label: "holos.recognition", qos: .userInitiated)
 
@@ -406,13 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Правка тексту (вже із замінами) просто в капсулі. Вставляється те, що в ній видно;
     /// `finished` отримує вставлений текст ("" — скасовано).
     private func edit(_ text: String, journalID: String?, finished: @escaping (String) -> Void) {
-        overlay.edit(text, suggest: { [settings] in
-            ReplacementSuggestions.make(from: text, to: $0, existing: settings.replacementRules)
-        }, save: { [settings] rules in
-            // Наприкінці: заміни діють згори вниз, а виправляли текст уже після всіх попередніх
-            settings.replacementRules += rules
-            Log.dictation.info("Збережено замін: \(rules.count)")
-        }) { [weak self] result in
+        overlay.edit(text, actions: actions, language: settings.language) { [weak self] result in
             guard let self else { return }
             let edited = (result ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !edited.isEmpty else {
