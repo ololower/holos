@@ -664,7 +664,7 @@ enum SelfTest {
         return failures == 0 ? 0 : 1
     }
 
-    /// Диктування від появи капсули до зникнення: слова, ⌥ передумали, ⌥ вдруге, розпізнавання, правка, вставка.
+    /// Два диктування від появи капсули до зникнення: слова, ⌥ передумали, ⌥ вдруге, розпізнавання, правка, вставка.
     /// Кадри й list.txt для ffmpeg (concat) — у `directory`. Правка на мить забирає клавіатуру
     @MainActor
     static func renderMotion(to directory: String, live: Bool) -> Int32 {
@@ -681,21 +681,25 @@ enum SelfTest {
             (5.2, { model.arm(true) }),
             (6.2, { overlay.show(.transcribing) }),
             (6.7, { overlay.edit(text) { _ in } }),
-            (8.7, { model.editor?.onInsert?(); overlay.show(.done); overlay.hide(after: 0.3) }),
+            (8.7, { model.editor?.onInsert?(); overlay.show(.done); overlay.hide(after: OverlayController.doneDuration) }),
+            // Новий запис, поки кулька ще на екрані, і вставка без правки
+            (9.3, { model.beginRecording(liveMode: live); overlay.show(.recording) }),
+            (11, { overlay.show(.transcribing) }),
+            (11.4, { overlay.show(.done); overlay.hide(after: OverlayController.doneDuration) }),
         ]
         if live {
             for (at, draft) in [(0.9, "Треба перевірити"), (1.5, "Треба перевірити оплату через"), (3.4, "Треба перевірити оплату через Stripe і потім"),
-                                (4.0, "Треба перевірити оплату через Stripe і потім написати коротку"), (4.6, text)] {
+                                (4.0, "Треба перевірити оплату через Stripe і потім написати коротку"), (4.6, text), (9.9, "Надішли"), (10.3, "Надішли це команді сьогодні")] {
                 steps.append((at, { model.setLiveText(draft, final: true) }))
             }
         }
         steps.sort { $0.0 < $1.0 }
         let start = Date()
         var frames: [(TimeInterval, NSBitmapImageRep)] = []
-        while Date().timeIntervalSince(start) < 9.8 {
+        while Date().timeIntervalSince(start) < 12.8 {
             let now = Date().timeIntervalSince(start)
             while let step = steps.first, step.0 <= now { steps.removeFirst().1() }
-            if now < 6 { model.push(rms: Float(0.03 + 0.05 * abs(sin(now * 5)))) }
+            if now < 6 || now > 9.3 { model.push(rms: Float(0.03 + 0.05 * abs(sin(now * 5)))) }
             let end = Date().addingTimeInterval(0.02)
             while let event = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
             guard let view = NSApp.windows.first(where: { $0.level == .statusBar })?.contentView,

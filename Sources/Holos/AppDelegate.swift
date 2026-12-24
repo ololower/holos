@@ -386,7 +386,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             phase = .idle
             TextInserter.insert(text)
             saveJournal(inserted: text)
-            showInserted(text)
+            showInserted()
             return
         }
         editRequested = false
@@ -429,8 +429,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let index = self.history.firstIndex(of: text) { self.history[index] = edited }
             }
             self.overlay.show(.done)
-            // Кнопки згортаються, а капсула вже зникає: один рух, а не два
-            self.overlay.hide(after: 0.3)
+            self.overlay.hide(after: OverlayController.doneDuration)
             // Дати системі повернути клавіатуру в поле, перш ніж вставляти
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 self.phase = .idle
@@ -440,11 +439,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func showInserted(_ text: String) {
-        // Картка показує вставлений текст: виправлені фінальним розпізнаванням літери перо переписує
-        if previewActive { overlay.model.setLiveText(text, final: true) }
+    private func showInserted() {
         overlay.show(.done)
-        overlay.hide(after: previewActive ? 1.1 : 0.7)
+        overlay.hide(after: OverlayController.doneDuration)
     }
 
     // MARK: - Текст під час диктування

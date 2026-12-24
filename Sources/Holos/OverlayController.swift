@@ -6,6 +6,8 @@ import SwiftUI
 /// у яку піде текст, лишається активною.
 final class OverlayController {
     let model = OverlayModel()
+    /// Капсула стягується в кульку, і галочку встигаєш помітити
+    static let doneDuration = 0.75
     private let panel: OverlayPanel
     private var editing: ((String?) -> Void)?
     private var mouseMonitors: [Any] = []

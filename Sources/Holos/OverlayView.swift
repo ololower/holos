@@ -19,6 +19,8 @@ final class OverlayModel: ObservableObject {
         previousPhase = phase
         phaseChangedAt = time
         phase = newPhase
+        // Вставлено: усе стягується в кульку з галочкою
+        if newPhase == .done { collapse.move(to: 1, at: time, stiffness: Self.collapseStiffness) }
         wake()
     }
 
@@ -29,9 +31,13 @@ final class OverlayModel: ObservableObject {
     private(set) var editorShownAt: TimeInterval = 0
     /// Рядок швидких дій під текстом: плавно виростає, а після вставки згортається
     private(set) var actionsHeight = Eased()
-    /// Ширина капсули: починає як пігулка й росте разом із текстом; назад під час запису не стискається
+    /// Ширина капсули. З текстом вона повна від самої появи й росте лише вгору; розсувається тільки пігулка,
+    /// коли відкривають правку
     private(set) var cardWidth = Eased(Double(OverlayPill.width))
-    private var textWidth = 0.0
+    /// 0 — капсула чи пігулка, 1 — кулька з галочкою
+    private(set) var collapse = Eased()
+    /// Стягування швидше за решту рухів: текст уже вставлено, і капсулі нічого стояти на екрані
+    private static let collapseStiffness = 12.0
     /// ⌥ натиснуто під час запису: після нього відкриється правка. Точка стає олівцем, а контур — блакитним
     private(set) var armed = Eased()
     /// 0 — розмір пігулки, 1 — капсули: коли текст під час диктування вимкнено, пігулка розгортається
@@ -74,7 +80,7 @@ final class OverlayModel: ObservableObject {
     /// Текст вставлено: дії згортаються, а він ще мить лишається на місці
     func finishEditing(at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
         editor?.finish()
-        actionsHeight.move(to: 0, at: time)
+        actionsHeight.move(to: 0, at: time, stiffness: Self.collapseStiffness)
         wake()
     }
 
@@ -100,10 +106,6 @@ final class OverlayModel: ObservableObject {
     func blend(_ value: (OverlayPhase) -> Double, at time: TimeInterval) -> Double {
         let from = value(previousPhase), to = value(phase)
         return from + (to - from) * smoothstep((time - phaseChangedAt) / Motion.duration)
-    }
-
-    private func fitWidth(at time: TimeInterval) {
-        cardWidth.move(to: min(Double(LiveTextCard.maxWidth), max(Double(OverlayPill.width), textWidth + Double(LiveTextCard.chrome))), at: time)
     }
 
     /// Капсула сховалася
@@ -137,12 +139,14 @@ final class OverlayModel: ObservableObject {
     private var lastDraft: [String] = []
 
     /// Перед показом нового запису: текст попереднього стирається одразу, без анімації зникнення
-    func beginRecording(liveMode: Bool) {
+    func beginRecording(liveMode: Bool, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
         clearLiveText()
         editor = nil
         actionsHeight = Eased()
         expansion = Eased(1)
-        cardWidth = Eased(Double(OverlayPill.width))
+        cardWidth = Eased(Double(liveMode ? LiveTextCard.maxWidth : OverlayPill.width))
+        // Новий запис, поки кулька ще на екрані: вона розгортається назад, а не стрибає
+        if phase == .hidden { collapse = Eased() } else { collapse.move(to: 0, at: time) }
         armed = Eased()
         self.liveMode = liveMode
     }
@@ -153,7 +157,6 @@ final class OverlayModel: ObservableObject {
         liveHeight = Eased()
         firstTextAt = nil
         lastDraft = []
-        textWidth = 0
     }
 
     /// За скільки перо дописує нові літери: чернетку — приблизно до наступної (вони йдуть раз на 0,5 с),
@@ -223,8 +226,6 @@ final class OverlayModel: ObservableObject {
         fadingWords = fading
         liveWords = result
         liveHeight.move(to: Double(line + 1) * Double(LiveTextCard.lineHeight), at: time)
-        textWidth = max(textWidth, line > 0 ? lineWidth : x - space)
-        fitWidth(at: time)
     }
 
     /// Чернетка без того, що модель, найімовірніше, ще змінить: без розділових знаків у самому кінці
@@ -387,6 +388,8 @@ enum Motion {
     static let duration = 0.4
 }
 
+func mix(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
+
 func smoothstep(_ value: Double) -> Double {
     let t = min(1, max(0, value))
     return t * t * (3 - 2 * t)
@@ -399,6 +402,7 @@ struct OverlayView: View {
     var body: some View {
         let hidden = model.phase == .hidden
         let live = model.liveMode
+        let ball = model.collapse.target == 1
         TimelineView(.animation(minimumInterval: nil, paused: model.resting)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             if live {
@@ -408,9 +412,12 @@ struct OverlayView: View {
                 OverlayPill(model: model, time: time).transition(.identity)
             }
         }
-        .scaleEffect(hidden ? (live ? 0.92 : 0.8) : 1, anchor: .bottom)
-        .opacity(hidden ? 0 : 1)
-        .animation(.spring(response: Motion.duration, dampingFraction: 1), value: hidden)
+        // Анімуються лише масштаб і прозорість: розмір і місце капсула має одразу, інакше вона приїжджала б збоку
+        .animation(.spring(response: Motion.duration, dampingFraction: 1)) { content in
+            content
+                .scaleEffect(hidden ? (ball ? 0.6 : live ? 0.94 : 0.8) : 1, anchor: ball ? .center : .bottom)
+                .opacity(hidden ? 0 : 1)
+        }
         .padding(.bottom, OverlayLayout.bottomInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
@@ -430,7 +437,7 @@ struct Eased {
     private var velocity: Double = 0
     private var to: Double = 0
     private var start: TimeInterval = 0
-    private static let stiffness = 9.0
+    private var stiffness = 9.0
 
     init(_ value: Double = 0) {
         from = value
@@ -442,19 +449,21 @@ struct Eased {
 
     func value(at time: TimeInterval) -> Double {
         let t = max(0, time - start), distance = from - to
-        return to + (distance + (velocity + Self.stiffness * distance) * t) * exp(-Self.stiffness * t)
+        return to + (distance + (velocity + stiffness * distance) * t) * exp(-stiffness * t)
     }
 
     private func velocity(at time: TimeInterval) -> Double {
         let t = max(0, time - start)
-        return (velocity - Self.stiffness * (velocity + Self.stiffness * (from - to)) * t) * exp(-Self.stiffness * t)
+        return (velocity - stiffness * (velocity + stiffness * (from - to)) * t) * exp(-stiffness * t)
     }
 
-    mutating func move(to target: Double, at time: TimeInterval) {
+    /// Більша `stiffness` — швидший рух
+    mutating func move(to target: Double, at time: TimeInterval, stiffness: Double = 9) {
         guard target != to else { return }
         (from, velocity) = (value(at: time), velocity(at: time))
         to = target
         start = time
+        self.stiffness = stiffness
     }
 }
 
@@ -472,7 +481,9 @@ struct LiveTextCard: View {
     static let lineHeight: CGFloat = ceil(font.ascender - font.descender + font.leading) + 4
     static let maxLines: CGFloat = 8
     /// Один рядок — та сама висота, що в капсули з одним рядком
-    private static let vertical: CGFloat = (38 - lineHeight) / 2
+    private static let vertical: CGFloat = (ball - lineHeight) / 2
+    /// Діаметр кульки з галочкою
+    private static let ball: CGFloat = 38
     private static let leading: CGFloat = 14
     private static let trailing: CGFloat = 16
     private static let indicatorSize: CGFloat = 14
@@ -511,6 +522,9 @@ struct LiveTextCard: View {
         // Редактор проступає на місці тексту, який був під час диктування
         let reveal = model.editor == nil ? 0 : smoothstep((time - model.editorShownAt) / Motion.duration)
         let expansion = CGFloat(model.expansion.value(at: time))
+        // Стягування в кульку: текст стоїть на місці й гасне на самому початку, а капсула змикається навколо нього
+        let collapse = min(1, max(0, model.collapse.value(at: time)))
+        let ink = 1 - smoothstep(collapse / 0.6)
         VStack(alignment: .leading, spacing: 0) {
         HStack(alignment: .bottom, spacing: Self.gap) {
             Canvas { context, _ in
@@ -534,17 +548,21 @@ struct LiveTextCard: View {
                         .opacity(reveal)
                 }
             }
+            .opacity(ink)
         }
+        .frame(height: mix(visible, Self.lineHeight, collapse), alignment: .bottom)
+        .clipped()
             if let editor = model.editor {
                 // Від кнопки до правого краю стільки ж, як до нижнього
                 EditorActions(editor: editor)
                     .frame(width: Self.maxWidth - Self.leading - Self.vertical, height: Self.actionsHeight, alignment: .bottom)
                     .frame(height: max(0, actions), alignment: .top)
                     .clipped()
-                    .opacity(reveal * min(1, Double(actions / Self.actionsHeight)))
+                    .opacity(reveal * min(1, Double(actions / Self.actionsHeight)) * ink)
             }
         }
-        .padding(.leading, Self.leading)
+        // У кульці індикатор стоїть рівно посередині
+        .padding(.leading, mix(Self.leading, (Self.ball - Self.indicatorSize) / 2, collapse))
         .padding(.trailing, Self.trailing)
         // Пігулка на 2 пункти нижча за капсулу
         .padding(.vertical, Self.vertical - (1 - expansion))
@@ -554,7 +572,7 @@ struct LiveTextCard: View {
             let bars = Double(1 - expansion) * (1 - reveal)
             if bars > 0.01 { OverlayPill(model: model, time: time).bars.padding(.leading, Self.leading).padding(.bottom, 8 + max(0, actions)).opacity(bars) }
         }
-        .frame(width: CGFloat(model.cardWidth.value(at: time)), alignment: .leading)
+        .frame(width: mix(model.cardWidth.value(at: time), Self.ball, collapse), alignment: .leading)
         .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: 19, style: .continuous)
@@ -667,6 +685,8 @@ struct OverlayPill: View {
     private static let height: CGFloat = 20
     private static let indicatorSize: CGFloat = 14
     private static let gap: CGFloat = 10
+    /// Висота пігулки й діаметр кульки, у яку вона стягується
+    private static let ball: CGFloat = 36
 
     private static var barsWidth: CGFloat {
         CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * barSpacing
@@ -681,11 +701,14 @@ struct OverlayPill: View {
             .frame(width: Self.indicatorSize + Self.gap + Self.barsWidth, height: Self.height)
     }
 
+    private var collapse: Double { min(1, max(0, model.collapse.value(at: time))) }
+
     var body: some View {
         Canvas { context, _ in draw(context) }
             .frame(width: Self.indicatorSize + Self.gap + Self.barsWidth, height: Self.height)
-            .padding(.horizontal, 14)
-            .frame(height: 36)
+            .padding(.leading, mix(14, (Self.ball - Self.indicatorSize) / 2, collapse))
+            .frame(width: mix(Self.width, Self.ball, collapse), height: Self.ball, alignment: .leading)
+            .clipShape(Capsule())
             .background(
                 Capsule().fill(LinearGradient(colors: [Color(white: 0.17), Color(white: 0.07)], startPoint: .top, endPoint: .bottom))
             )
@@ -698,7 +721,9 @@ struct OverlayPill: View {
 
     private func draw(_ context: GraphicsContext) {
         Self.drawIndicators(model: model, time: time, center: CGPoint(x: Self.indicatorSize / 2, y: Self.height / 2), in: context)
-        drawBars(context)
+        var bars = context
+        bars.opacity = 1 - smoothstep(collapse / 0.6)
+        drawBars(bars)
     }
 
     private func drawBars(_ context: GraphicsContext) {
@@ -762,7 +787,8 @@ struct OverlayPill: View {
             layer.opacity = alpha * rest
             layer.translateBy(x: center.x, y: center.y)
             layer.scaleBy(x: 0.4 + 0.6 * rest, y: 0.4 + 0.6 * rest)
-            drawIndicator(phase, level: level, time: time, center: .zero, in: layer)
+            drawIndicator(phase, level: level, time: time, since: phase == model.phase ? time - model.phaseChangedAt : .infinity,
+                          center: .zero, in: layer)
         }
         guard editing > 0.01 else { return }
         var layer = context
@@ -784,7 +810,8 @@ struct OverlayPill: View {
         Pencil.draw(in: layer)
     }
 
-    private static func drawIndicator(_ phase: OverlayPhase, level: Double, time: TimeInterval, center: CGPoint, in context: GraphicsContext) {
+    /// `since` — скільки фаза вже триває
+    private static func drawIndicator(_ phase: OverlayPhase, level: Double, time: TimeInterval, since: TimeInterval, center: CGPoint, in context: GraphicsContext) {
         switch phase {
         case .hidden:
             break
@@ -814,7 +841,8 @@ struct OverlayPill: View {
             check.move(to: CGPoint(x: center.x - 4, y: center.y + 0.2))
             check.addLine(to: CGPoint(x: center.x - 1.2, y: center.y + 3))
             check.addLine(to: CGPoint(x: center.x + 4, y: center.y - 2.8))
-            context.stroke(check, with: .color(RGB(0.34, 0.84, 0.5).color),
+            // Галочка промальовується одним рухом, поки капсула змикається
+            context.stroke(check.trimmedPath(from: 0, to: smoothstep((since - 0.12) / 0.35)), with: .color(RGB(0.34, 0.84, 0.5).color),
                            style: StrokeStyle(lineWidth: 2, lineCap: .round, lineJoin: .round))
         case .failed:
             var cross = Path()
@@ -826,7 +854,6 @@ struct OverlayPill: View {
         }
     }
 
-    private func mix(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
 }
 
 /// Олівець вістрям униз ліворуч, із центром у нулі: гумка, корпус із гранню, світле дерево й грифель.
