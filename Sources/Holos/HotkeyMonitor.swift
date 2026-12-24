@@ -20,8 +20,9 @@ final class HotkeyMonitor {
     /// ⌥ зараз натиснутий (не клавіша диктування): за ним вирішуємо, чи давати поправити текст
     private(set) var optionHeld = false
     var onHandsFree: (() -> Void)?
-    /// ⌃⌥H: поправити останнє диктування
+    /// Поправити останнє диктування (Settings.editShortcut)
     var onEditLast: (() -> Void)?
+    private let editHotKey = GlobalHotKey()
 
     /// Коротше — це натискання, а не утримання (можливо, перше з подвійного)
     static let tapDuration = 0.3
@@ -43,6 +44,20 @@ final class HotkeyMonitor {
     private var keyIsDown = false
     private var tapTimer: Timer?
     private var monitors: [Any] = []
+
+    /// false — сполучення вже зайняла інша програма
+    func setEditShortcut(_ shortcut: Shortcut?) -> Bool {
+        editHotKey.onPress = { [weak self] in
+            guard let self else { return }
+            // Клавіша диктування може бути частиною сполучення (правий ⌃ чи ⌥): вона вже почала запис — він не потрібен
+            switch self.state {
+            case .holding, .tapped: self.cancel()
+            default: break
+            }
+            self.onEditLast?()
+        }
+        return editHotKey.register(shortcut)
+    }
 
     /// Глобальні монітори працюють лише з дозволом Accessibility; після його надання їх треба перевстановити
     func start() {
@@ -75,17 +90,6 @@ final class HotkeyMonitor {
     }
 
     private func handle(_ event: NSEvent) {
-        if event.type == .keyDown, event.keyCode == 4,
-           event.modifierFlags.intersection([.control, .option, .command, .shift]) == [.control, .option] {
-            guard !event.isARepeat else { return }
-            // Клавіша диктування може бути частиною ⌃⌥H (правий ⌃ чи ⌥): вона вже почала запис — він не потрібен
-            switch state {
-            case .holding, .tapped: cancel()
-            default: break
-            }
-            onEditLast?()
-            return
-        }
         if event.type == .keyDown {
             switch state {
             case .holding, .tapped:

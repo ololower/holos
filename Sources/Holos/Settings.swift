@@ -104,6 +104,11 @@ final class Settings: ObservableObject {
         didSet { defaults.set(handsFree, forKey: "handsFree") }
     }
 
+    /// Поправити останнє диктування; nil — вимкнено
+    @Published var editShortcut: Shortcut? {
+        didSet { defaults.set(try? JSONEncoder().encode(editShortcut), forKey: "editShortcut") }
+    }
+
     /// Показувати текст, поки триває запис. Діє з рушіями, які встигають (LivePreviewEngine)
     @Published var livePreview: Bool {
         didSet { defaults.set(livePreview, forKey: "livePreview") }
@@ -231,6 +236,8 @@ final class Settings: ObservableObject {
         // У 1.13 перемикач був окремий для кожного рушія, до того — під старим ключем
         livePreview = ["livePreview", "engine.\(defaults.string(forKey: "engine") ?? "").livePreview", "experimentalLivePreview"]
             .lazy.compactMap { [defaults] in defaults.object(forKey: $0) as? Bool }.first ?? false
+        // Вимкнене зберігається як null — на відміну від ще не зміненого
+        editShortcut = defaults.data(forKey: "editShortcut").flatMap { try? JSONDecoder().decode(Shortcut?.self, from: $0) } ?? .editLast
         handsFree = defaults.object(forKey: "handsFree") as? Bool ?? true
         // Налаштування, які прибрано
         for key in ["keepMicrophoneWarm", "experimentalFastLongPhrases", "correctionServer", "correctionModel",
@@ -273,4 +280,8 @@ final class AppStatus: ObservableObject {
     @Published var model: ModelState = .loading
     @Published var microphoneAllowed = false
     @Published var accessibilityAllowed = false
+    /// У налаштуваннях записують нове сполучення клавіш
+    @Published var recordingShortcut = false
+    /// Сполучення для останнього диктування вже зайняла інша програма
+    @Published var editShortcutTaken = false
 }

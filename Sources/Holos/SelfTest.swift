@@ -240,6 +240,26 @@ enum SelfTest {
         // Прокручений вміст не має налізати на назву розділу
         controller.select(.general)
         guard snapshot(window, to: directory, name: "settings-0-scrolled", scrolledBy: 330) else { return 1 }
+        // Рядок сполучення: звичайний, змінений, вимкнений, зайнятий іншою програмою і під час запису
+        let recorder = ShortcutRecorder()
+        recorder.start { _ in }
+        let failing = ShortcutRecorder()
+        failing.start { _ in }
+        if let copy = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: 0, context: nil,
+                                       characters: "c", charactersIgnoringModifiers: "c", isARepeat: false, keyCode: 8) { failing.handle(copy) }
+        let changed = Shortcut(keyCode: 14, flags: [.control, .shift])
+        let rows = NSWindow(contentViewController: NSHostingController(rootView: Form {
+            ShortcutRow(title: "Звичайне", shortcut: .constant(.editLast), standard: .editLast, taken: false)
+            ShortcutRow(title: "Змінене", shortcut: .constant(changed), standard: .editLast, taken: false)
+            ShortcutRow(title: "Вимкнене", shortcut: .constant(nil), standard: .editLast, taken: false)
+            ShortcutRow(title: "Зайняте", shortcut: .constant(changed), standard: .editLast, taken: true)
+            ShortcutRow(title: "Запис", shortcut: .constant(.editLast), standard: .editLast, taken: false, recorder: recorder)
+            ShortcutRow(title: "Не годиться", shortcut: .constant(.editLast), standard: .editLast, taken: false, recorder: failing)
+        }.formStyle(.grouped).frame(width: 500, height: 380)))
+        let saved = snapshot(rows, to: directory, name: "shortcut-rows")
+        recorder.stop()
+        failing.stop()
+        guard saved else { return 1 }
         // Справжнє вікно «Параметри моделі» — для вибраної моделі
         guard let active = ModelSettingsWindowController.shared.window,
               snapshot(active, to: directory, name: "model-window") else { return 1 }
@@ -253,6 +273,73 @@ enum SelfTest {
             guard snapshot(window, to: directory, name: "model-\(engine.id)-catalog") else { return 1 }
         }
         return 0
+    }
+
+    /// Запис сполучення й справжнє спрацювання системної гарячої клавіші
+    @MainActor
+    static func checkShortcuts() -> Int32 {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        var failed = false
+        func check(_ name: String, _ ok: Bool) {
+            print(ok ? "✓" : "✗", name)
+            failed = failed || !ok
+        }
+        func key(_ code: UInt16, _ flags: NSEvent.ModifierFlags, _ type: NSEvent.EventType = .keyDown) -> NSEvent {
+            NSEvent.keyEvent(with: type, location: .zero, modifierFlags: flags, timestamp: 0, windowNumber: 0, context: nil,
+                             characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code)!
+        }
+        check("назва ⌃⌥H", Shortcut.editLast.title == "⌃⌥H")
+        check("назва ⌃⇧⌘Пробіл", Shortcut(keyCode: 49, flags: [.command, .shift, .control, .capsLock]).title == "⌃⇧⌘Пробіл")
+        check("⌘C забрати не можна", Shortcut(keyCode: 8, flags: .command).problem != nil)
+        check("⇧⌘4 зайняте системою", Shortcut(keyCode: 21, flags: [.command, .shift]).problem?.contains("macOS") == true)
+        check("F19 без модифікаторів можна", Shortcut(keyCode: 80, flags: []).problem == nil)
+        let data = try? JSONEncoder().encode(Shortcut?.none)
+        check("вимкнене зберігається", data.flatMap { try? JSONDecoder().decode(Shortcut?.self, from: $0) } == .some(nil))
+
+        let recorder = ShortcutRecorder()
+        var changes: [Shortcut?] = []
+        recorder.start { changes.append($0) }
+        check("запис зупиняє клавіші Holos", AppStatus.shared.recordingShortcut)
+        recorder.handle(key(59, [.control], .flagsChanged))
+        check("видно, що тримають", Shortcut.symbols(recorder.held) == "⌃")
+        recorder.handle(key(8, .command))
+        check("погане — пояснення, запис триває", recorder.problem != nil && recorder.recording && changes.isEmpty)
+        recorder.handle(key(14, [.control, .option]))
+        check("нове сполучення", changes == [Shortcut(keyCode: 14, flags: [.control, .option])] && !recorder.recording)
+        check("клавіші Holos знову діють", !AppStatus.shared.recordingShortcut)
+        recorder.start { changes.append($0) }
+        recorder.handle(key(53, []))
+        check("Esc лишає як було", changes.count == 1 && !recorder.recording)
+        recorder.start { changes.append($0) }
+        recorder.handle(key(51, []))
+        check("⌫ вимикає", changes.count == 2 && changes.last == .some(nil))
+
+        // Натискання ⌃⌥⇧F19 від імені системи: такого сполучення ніхто не використовує
+        let hotKey = GlobalHotKey()
+        var pressed = 0
+        hotKey.onPress = { pressed += 1 }
+        func wait(_ seconds: Double) {
+            let end = Date().addingTimeInterval(seconds)
+            while let event = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+        }
+        func press() {
+            for down in [true, false] {
+                let event = CGEvent(keyboardEventSource: nil, virtualKey: 80, keyDown: down)
+                // F-клавіші завжди приходять з ознакою fn; без неї система сполучення не впізнає
+                event?.flags = [.maskControl, .maskAlternate, .maskShift, .maskSecondaryFn]
+                event?.post(tap: .cghidEventTap)
+                wait(0.05)
+            }
+            wait(0.5)
+        }
+        check("реєструється", hotKey.register(Shortcut(keyCode: 80, flags: [.control, .option, .shift])))
+        press()
+        check("спрацьовує один раз", pressed == 1)
+        hotKey.unregister()
+        press()
+        check("після вимкнення не спрацьовує", pressed == 1)
+        return failed ? 1 : 0
     }
 
     /// Таблиця замін: «+», введення, «−», ⌘Z — справжніми подіями миші у вікні. Змінює налаштування, тому

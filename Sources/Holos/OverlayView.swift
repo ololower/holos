@@ -38,7 +38,7 @@ final class OverlayModel: ObservableObject {
     func beginEditing(_ editor: InlineEditor, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
         if phase == .hidden || !liveMode { clearLiveText() }
         if phase == .hidden {
-            // Капсула з'являється одразу готовою (⌃⌥H)
+            // Капсула з'являється одразу готовою (правка останнього диктування)
             liveHeight = Eased(Double(editor.height))
             actionsHeight = Eased(Double(LiveTextCard.actionsHeight))
             expansion = Eased(1)

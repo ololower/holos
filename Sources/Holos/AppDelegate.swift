@@ -15,7 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private let journal = Journal()
     /// Лівий ⌥ був натиснутий, коли запис закінчився: перед вставкою дати поправити текст
     private var editRequested = false
-    /// Останнє диктування для правки (⌃⌥H): текст і id у журналі
+    /// Останнє диктування для правки (Settings.editShortcut): текст і id у журналі
     private var lastDictation: (text: String, journalID: String?)?
     /// Диктування для журналу (Settings.keepJournal), поки текст розпізнається
     private var journalEntry: (entry: Journal.Entry, samples: [Float])?
@@ -86,6 +86,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkey.onHandsFree = { [weak self] in self?.enterHandsFree() }
         hotkey.onEditLast = { [weak self] in self?.editLastDictation() }
         hotkey.start()
+        settings.$editShortcut.combineLatest(status.$recordingShortcut).sink { [weak self] shortcut, recording in
+            guard let self else { return }
+            // Поки записують нове сполучення, старе й клавіша диктування не мають спрацьовувати
+            let registered = self.hotkey.setEditShortcut(recording ? nil : shortcut)
+            if !recording { self.status.editShortcutTaken = !registered }
+        }.store(in: &cancellables)
+        status.$recordingShortcut.dropFirst().removeDuplicates().sink { [weak self] recording in
+            if recording { self?.hotkey.stop() } else { self?.hotkey.start() }
+        }.store(in: &cancellables)
 
         settings.$handsFree.dropFirst().sink { [weak self] enabled in
             self?.hotkey.handsFreeEnabled = enabled
@@ -370,7 +379,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    /// ⌃⌥H: правка останнього диктування. ↵ вставляє результат в активне поле; зберегти лише заміну — ⌘S, а тоді esc
+    /// Settings.editShortcut: правка останнього диктування. ↵ вставляє результат в активне поле; зберегти лише заміну — ⌘S, а тоді esc
     private func editLastDictation() {
         guard phase == .idle, let last = lastDictation else { NSSound.beep(); return }
         phase = .transcribing
@@ -698,7 +707,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func clearHistory() {
         history.removeAll()
-        // Інакше ⌃⌥H і далі показував би очищений текст
+        // Інакше сполучення клавіш і далі показував би очищений текст
         lastDictation = nil
     }
 

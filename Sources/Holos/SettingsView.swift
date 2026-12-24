@@ -180,9 +180,8 @@ struct GeneralPane: View {
                          : "тримайте ⌥, поки відпускаєте \(settings.triggerKey.shortTitle)")
                         .foregroundStyle(.secondary)
                 }
-                LabeledContent("Останній текст") {
-                    Text("⌃⌥H").foregroundStyle(.secondary)
-                }
+                ShortcutRow(title: "Останній текст", shortcut: $settings.editShortcut, standard: .editLast,
+                            taken: status.editShortcutTaken)
             } header: {
                 Text("Поправити текст перед вставкою")
             } footer: {

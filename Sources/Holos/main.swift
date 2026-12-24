@@ -121,6 +121,11 @@ if CommandLine.arguments.contains("--suggest-replacements") {
     exit(0)
 }
 
+// Сполучення клавіш: --check-shortcuts
+if CommandLine.arguments.contains("--check-shortcuts") {
+    exit(MainActor.assumeIsolated { SelfTest.checkShortcuts() })
+}
+
 // Додавання, видалення й скасування замін: --check-replacements (лише в копії з іншим CFBundleIdentifier)
 if CommandLine.arguments.contains("--check-replacements") {
     exit(MainActor.assumeIsolated { SelfTest.checkReplacements() })
