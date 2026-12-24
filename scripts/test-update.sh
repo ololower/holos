@@ -8,7 +8,8 @@ source scripts/release-common.sh
 
 SOURCE=build/Holos.app
 [[ -d "$SOURCE" && -x Vendor/sparkle-bin/sign_update ]] || { echo "Спершу scripts/fetch-deps.sh і scripts/build.sh" >&2; exit 1; }
-WORK=$(mktemp -d); PORT=$((20000 + RANDOM % 20000)); FAILED=0
+# pwd -P: система показує процеси за /private/var, а не /var
+WORK=$(cd "$(mktemp -d)" && pwd -P); PORT=$((20000 + RANDOM % 20000)); FAILED=0
 # Одна копія — у ~/Applications: лише там працює агент перезапуску, а він не має завадити заміні
 mkdir -p "$HOME/Applications"
 CASES=(good forged resigned)
