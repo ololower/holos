@@ -209,9 +209,10 @@ struct EditorActions: View {
                     let count = editor.suggestions.count
                     // Під курсором змінюється лише напис: ширина та сама, тож нічого не стрибає
                     ZStack(alignment: .leading) {
-                        (count == 1
-                            ? Text(first.from + " → ") + Text(first.to).foregroundStyle(Color.white.opacity(0.8))
-                            : Text("\(count) \(count < 5 ? "заміни" : "замін")"))
+                        HStack(spacing: 4) {
+                            Text(first.from + " → ") + Text(first.to).foregroundStyle(Color.white.opacity(0.8))
+                            if count > 1 { Text("і ще \(count - 1)").fixedSize() }
+                        }
                             .opacity(editor.showsHint ? 0 : 1)
                         if editor.showsHint {
                             Text("Натисніть ⌘S, щоб зберегти").foregroundStyle(Color.white.opacity(0.8)).fixedSize()

@@ -409,7 +409,11 @@ enum SelfTest {
         func wait(_ seconds: TimeInterval) {
             // Події роздає NSApp, тож просто крутити RunLoop не досить
             let end = Date().addingTimeInterval(seconds)
-            while let event = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+            while let event = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) {
+                // Клавіші тест надсилає сам, повз чергу; у черзі — лише справжня клавіатура, і вона псувала б перевірку
+                if [.keyDown, .keyUp, .flagsChanged].contains(event.type) { continue }
+                NSApp.sendEvent(event)
+            }
         }
         func front() -> pid_t? { NSWorkspace.shared.frontmostApplication?.processIdentifier }
         func key(_ window: NSWindow, _ code: UInt16, _ characters: String, _ flags: NSEvent.ModifierFlags = []) {
@@ -485,6 +489,16 @@ enum SelfTest {
             snapshot(window, "\(name)-after")
             wait(1.2)
             check("\(name): капсула сховалася", !window.isVisible && overlay.model.editor == nil)
+        }
+        for (name, old, new, expected) in [
+            ("одне слово двома способами", "якусь меделю, а медель ця нова", "якусь меделю, а меделю ця нова", "медель → меделю"),
+            ("однакові правки — одна заміна", "відкрий кубер і знову кубер", "відкрий Kubernetes і знову Kubernetes", "кубер → Kubernetes"),
+            ("дві помилки поруч", "це клевіатурні сенбокси тут", "це клавіатурні сендбокси тут", "клевіатурні → клавіатурні; сенбокси → сендбокси"),
+            ("інше закінчення справжнього слова", "новий сторінка", "нова сторінка", ""),
+            ("інше справжнє слово", "ваза тут і там", "база тут і там", ""),
+        ] {
+            let rules = ReplacementSuggestions.make(from: old, to: new, existing: []).map { "\($0.from) → \($0.to)" }
+            check("пропозиції: \(name)", rules.joined(separator: "; ") == expected)
         }
         // Виправили назву — капсула пропонує заміну; ⌘S зберігає й лишає капсулу відкритою, ↵ вставляє
         let wrong = "Треба перевірити страйп і філамент"

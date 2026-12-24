@@ -13,11 +13,14 @@ enum ReplacementSuggestions {
         // Лишилося менше половини слів — текст переписали, а не виправили
         guard a.count <= maxWords || matches.compactMap({ $0 }).count * 2 >= min(a.count, b.count) else { return [] }
 
-        var known = Set(existing.map { key($0.from) })
-        var result: [ReplacementRule] = []
+        var edits: [(from: Range<Int>, to: Range<Int>)] = []
         func add(_ from: Range<Int>, _ to: Range<Int>) {
-            guard let rule = rule(a, from, b, to), known.insert(key(rule.from)).inserted else { return }
-            result.append(rule)
+            // Поруч виправлено кілька звичайних слів — це окремі заміни, а не одна фраза
+            if from.count > 1, from.count == to.count, !b[to].contains(where: { isLatin($0) || bare($0).contains(where: \.isUppercase) }) {
+                edits += zip(from, to).map { ($0..<($0 + 1), $1..<($1 + 1)) }
+            } else {
+                edits.append((from, to))
+            }
         }
 
         var i = 0, j = 0
@@ -33,10 +36,21 @@ enum ReplacementSuggestions {
             i = end + 1
             j = next + 1
         }
-        return result
+
+        func change(_ edit: (from: Range<Int>, to: Range<Int>)) -> String {
+            phrase(a[edit.from]).lowercased() + "\n" + phrase(b[edit.to]).lowercased()
+        }
+        let counts = Dictionary(edits.map { (change($0), 1) }, uniquingKeysWith: +)
+        var known = Set(existing.map { key($0.from) })
+        return edits.compactMap { edit in
+            guard let rule = rule(a, edit.from, b, edit.to, repeated: counts[change(edit)]! > 1),
+                  known.insert(key(rule.from)).inserted else { return nil }
+            return rule
+        }
     }
 
-    private static func rule(_ a: [String], _ from: Range<Int>, _ b: [String], _ to: Range<Int>) -> ReplacementRule? {
+    private static func rule(_ a: [String], _ from: Range<Int>, _ b: [String], _ to: Range<Int>,
+                             repeated: Bool) -> ReplacementRule? {
         var from = from, to = to
         guard from.count <= maxWords, to.count <= maxWords else { return nil }
         // «Claude код» → «Claude Code»: саме «код» → Code псувало б звичайне слово, тож беремо назву цілком
@@ -64,9 +78,10 @@ enum ReplacementSuggestions {
             // «клієнти» → «Клієнти» — не назва, а github → GitHub — назва
             guard target.contains(where: \.isUppercase), isLatin(target) || !isWord(source) else { return nil }
         } else if !target.contains(where: { $0.isUppercase }) && !isLatin(target) {
-            // Звичайні українські слова: лише коли модель написала неіснуюче («клевіатурні» → «клавіатурні»)
-            guard from.count == 1, to.count == 1, source.count >= 4, similarity(source, target) >= 0.6,
-                  !isWord(source), isWord(target), !differsInEnding(source.lowercased(), target.lowercased()) else { return nil }
+            // Звичайні слова. Неіснуюче («клевіатурні») замінювати безпечно, хоч би на що: виправлене може бути й
+            // сленгом, якого в словнику немає. Справжнє — лише коли його так само виправили кілька разів
+            guard from.count == 1, to.count == 1, source.count >= 4, similarity(source, target) >= 0.5,
+                  !isWord(source) || (repeated && !differsInEnding(source.lowercased(), target.lowercased())) else { return nil }
         } else if from.count > 1 || isWord(source) {
             // Справжні слова замінюємо, лише якщо вони звучать як назва: «страйк» → Stripe, але не «хлопці» → Claude
             guard from.count > 1 || source.count >= 4, similarity(latin(source), latin(target)) >= 0.4 else { return nil }
