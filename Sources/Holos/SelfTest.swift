@@ -656,6 +656,57 @@ enum SelfTest {
         return failures == 0 ? 0 : 1
     }
 
+    /// Диктування від появи капсули до зникнення: слова, ⌥ передумали, ⌥ вдруге, розпізнавання, правка, вставка.
+    /// Кадри й list.txt для ffmpeg (concat) — у `directory`. Правка на мить забирає клавіатуру
+    @MainActor
+    static func renderMotion(to directory: String, live: Bool) -> Int32 {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.finishLaunching()
+        let overlay = OverlayController()
+        let model = overlay.model
+        let hint = "Відпустіть fn, щоб поправити"
+        let text = "Треба перевірити оплату через Stripe і потім написати коротку інструкцію для всієї команди"
+        var steps: [(TimeInterval, () -> Void)] = [
+            (0.2, { model.beginRecording(liveMode: live); overlay.show(.recording) }),
+            (2.2, { model.showEditHint(hint) }),
+            (3.2, { model.showEditHint(nil) }),
+            (5.2, { model.showEditHint(hint) }),
+            (6.2, { overlay.show(.transcribing) }),
+            (6.7, { overlay.edit(text) { _ in } }),
+            (8.7, { model.editor?.onInsert?(); overlay.show(.done); overlay.hide(after: 0.3) }),
+        ]
+        if live {
+            for (at, draft) in [(0.9, "Треба перевірити"), (1.5, "Треба перевірити оплату через"), (3.4, "Треба перевірити оплату через Stripe і потім"),
+                                (4.0, "Треба перевірити оплату через Stripe і потім написати коротку"), (4.6, text)] {
+                steps.append((at, { model.setLiveText(draft, final: true) }))
+            }
+        }
+        steps.sort { $0.0 < $1.0 }
+        let start = Date()
+        var frames: [(TimeInterval, NSBitmapImageRep)] = []
+        while Date().timeIntervalSince(start) < 9.8 {
+            let now = Date().timeIntervalSince(start)
+            while let step = steps.first, step.0 <= now { steps.removeFirst().1() }
+            if now < 6 { model.push(rms: Float(0.03 + 0.05 * abs(sin(now * 5)))) }
+            let end = Date().addingTimeInterval(0.02)
+            while let event = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+            guard let view = NSApp.windows.first(where: { $0.level == .statusBar })?.contentView,
+                  let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { continue }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            frames.append((Date().timeIntervalSince(start), bitmap))
+        }
+        var list = ""
+        for (i, frame) in frames.enumerated() {
+            let name = String(format: "%04d.png", i)
+            try? frame.1.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: directory).appendingPathComponent(name))
+            list += "file '\(name)'\nduration \(i + 1 < frames.count ? frames[i + 1].0 - frame.0 : 0.05)\n"
+        }
+        try? list.write(toFile: directory + "/list.txt", atomically: true, encoding: .utf8)
+        print("Кадрів: \(frames.count)")
+        return frames.isEmpty ? 1 : 0
+    }
+
     /// Аркуш із ключовими кадрами пігулки: (підпис, фази, коли змінилася остання, гучність, момент кадру)
     @MainActor
     static func renderOverlay(to path: String) -> Int32 {
@@ -691,6 +742,7 @@ enum SelfTest {
             ("Текст — розпізнавання, коротко", [.recording, .transcribing], [(short, 0)], 3.3),
             ("Текст — заміна слова, мить", [.recording], [("Привіт, це перевірка нового режиму", 0), ("Привіт, це перевірка мого режиму тексту", 2)], 2.2),
             ("Текст — помилка запису", [.recording, .failed], [("Мікрофон не передає звук", 0)], 1),
+            ("Текст — після запису правка", [.recording], [(short, 0)], 3),
             ("Текст — готово", [.transcribing, .done], [(long, 0), (long.replacingOccurrences(of: "типу гарний", with: "типу гарно"), 3)], 3.2),
         ]
         let textRows = texts.map { label, phases, drafts, time -> (String, OverlayModel, TimeInterval) in
@@ -699,6 +751,7 @@ enum SelfTest {
             phases.forEach { model.set($0, at: -10) }
             model.push(rms: 0.06, at: time)
             drafts.forEach { model.setLiveText($0.0, final: true, at: $0.1) }
+            if label.contains("правка") { model.showEditHint("Відпустіть правий ⌥, щоб поправити", at: 0) }
             return (label, model, time)
         }
         let sheet = VStack(alignment: .leading, spacing: 14) {

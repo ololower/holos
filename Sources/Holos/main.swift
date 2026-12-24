@@ -131,6 +131,13 @@ if CommandLine.arguments.contains("--check-replacements") {
     exit(MainActor.assumeIsolated { SelfTest.checkReplacements() })
 }
 
+// Рух капсули на справжній панелі, кадр за кадром: --render-motion <тека> [--pill]
+if let i = CommandLine.arguments.firstIndex(of: "--render-motion"), i + 1 < CommandLine.arguments.count {
+    exit(MainActor.assumeIsolated {
+        SelfTest.renderMotion(to: CommandLine.arguments[i + 1], live: !CommandLine.arguments.contains("--pill"))
+    })
+}
+
 // Кадри анімації в PNG для перевірки: Holos --render-overlay <файл.png>
 if let i = CommandLine.arguments.firstIndex(of: "--render-overlay"), i + 1 < CommandLine.arguments.count {
     exit(MainActor.assumeIsolated { SelfTest.renderOverlay(to: CommandLine.arguments[i + 1]) })

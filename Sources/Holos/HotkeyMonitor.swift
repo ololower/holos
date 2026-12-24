@@ -18,7 +18,10 @@ final class HotkeyMonitor {
     var onFinish: (() -> Void)?
     var onCancel: (() -> Void)?
     /// ⌥ зараз натиснутий (не клавіша диктування): за ним вирішуємо, чи давати поправити текст
-    private(set) var optionHeld = false
+    private(set) var optionHeld = false {
+        didSet { if optionHeld != oldValue { onOptionChange?() } }
+    }
+    var onOptionChange: (() -> Void)?
     var onHandsFree: (() -> Void)?
     /// Поправити останнє диктування (Settings.editShortcut)
     var onEditLast: (() -> Void)?

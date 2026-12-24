@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkey.onStart = { [weak self] in self?.startRecording() }
         hotkey.onFinish = { [weak self] in self?.finishRecording() }
         hotkey.onCancel = { [weak self] in self?.cancelRecording() }
+        hotkey.onOptionChange = { [weak self] in self?.updateEditHint() }
         hotkey.onHandsFree = { [weak self] in self?.enterHandsFree() }
         hotkey.onEditLast = { [weak self] in self?.editLastDictation() }
         hotkey.start()
@@ -245,6 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recordingStartedAt = Date()
         phase = .recording
         startPreview()
+        updateEditHint()
         overlay.show(.recording)
         playSound("Tink")
         maxDurationTimer = Timer.scheduledTimer(withTimeInterval: maximumDuration, repeats: false) { [weak self] _ in
@@ -253,9 +255,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// ⌥, з якою запис закінчиться правкою. 0x20 і 0x40 — біти лівого й правого ⌥ (NX_DEVICELALTKEYMASK,
+    /// NX_DEVICERALTKEYMASK). Правий ⌥ може бути клавішею диктування — тоді рахується лише лівий.
+    private var editKeyHeld: Bool {
+        let optionBits: UInt = settings.triggerKey == .rightOption ? 0x20 : 0x60
+        return hotkey.optionHeld || NSEvent.modifierFlags.rawValue & optionBits != 0
+    }
+
+    /// Поки тримають ⌥, капсула каже, що після запису відкриється правка
+    private func updateEditHint() {
+        guard phase == .recording else { return }
+        // Без утримання руки вільні, і ⌥ може бути частиною звичайного сполучення — підказка не має блимати
+        DispatchQueue.main.asyncAfter(deadline: .now() + (handsFree && hotkey.optionHeld ? 0.3 : 0)) { [weak self] in
+            guard let self, self.phase == .recording else { return }
+            let key = self.settings.triggerKey.shortTitle
+            let text = self.handsFree ? "Натисніть \(key), щоб поправити" : "Відпустіть \(key), щоб поправити"
+            self.overlay.model.showEditHint(self.editKeyHeld ? text : nil)
+        }
+    }
+
     private func enterHandsFree() {
         guard phase == .recording else { return }
         handsFree = true
+        updateEditHint()
         overlay.show(.handsFree)
         updateStatusItem()
     }
@@ -284,6 +306,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastError = message
         phase = .idle
         // У капсулі режиму тексту видно й причину, а не лише хрестик
+        overlay.model.showEditHint(nil)
         if overlay.model.liveMode { overlay.model.setLiveText(message, final: true) }
         overlay.show(.failed)
         overlay.hide(after: overlay.model.liveMode ? 2.2 : 1.5)
@@ -294,10 +317,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard phase == .recording else { return }
         maxDurationTimer?.invalidate()
         stopPreview()
-        // 0x20 і 0x40 — біти лівого й правого ⌥ (NX_DEVICELALTKEYMASK, NX_DEVICERALTKEYMASK).
-        // Правий ⌥ може бути клавішею диктування — тоді рахується лише лівий.
-        let optionBits: UInt = settings.triggerKey == .rightOption ? 0x20 : 0x60
-        editRequested = hotkey.optionHeld || NSEvent.modifierFlags.rawValue & optionBits != 0
+        editRequested = editKeyHeld
+        if !editRequested { overlay.model.showEditHint(nil) }
         Log.dictation.info("Завершення запису, ⌥ для редагування: \(self.editRequested, privacy: .public)")
         let duration = Date().timeIntervalSince(recordingStartedAt)
         // Поки дописується хвіст і сесія віддає семпли, нового запису не починаємо
@@ -328,6 +349,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         playSound("Pop")
         overlay.show(.transcribing)
+        if editRequested {
+            // Зазвичай правка відкривається раніше; повільній моделі — слово, що вже недовго
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+                guard let self, self.phase == .transcribing, self.editRequested else { return }
+                self.overlay.model.showEditHint("Відкриваю правку…")
+            }
+        }
 
         let language = settings.language
         let replacements = settings.replacements
@@ -412,7 +440,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 if let index = self.history.firstIndex(of: text) { self.history[index] = edited }
             }
             self.overlay.show(.done)
-            self.overlay.hide(after: 0.8)
+            // Кнопки згортаються, а капсула вже зникає: один рух, а не два
+            self.overlay.hide(after: 0.3)
             // Дати системі повернути клавіатуру в поле, перш ніж вставляти
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
                 self.phase = .idle

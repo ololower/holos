@@ -29,10 +29,17 @@ final class OverlayModel: ObservableObject {
     private(set) var editorShownAt: TimeInterval = 0
     /// Рядок швидких дій під текстом: плавно виростає, а після вставки згортається
     private(set) var actionsHeight = Eased()
+    /// Ширина капсули: починає як пігулка й росте разом із текстом; назад під час запису не стискається
+    private(set) var cardWidth = Eased(Double(OverlayPill.width))
+    private var textWidth = 0.0
+    /// ⌥ натиснуто під час запису: після нього відкриється правка. Рядок із цією підказкою стоїть там, де потім
+    /// з'являться кнопки, тож одне переходить в інше на місці
+    @Published private(set) var editHint: String?
+    private(set) var hintShown = Eased()
     /// 0 — розмір пігулки, 1 — капсули: коли текст під час диктування вимкнено, пігулка розгортається
     private(set) var expansion = Eased(1)
     /// Під час редагування все вже стоїть на місцях — перемальовувати 60 разів на секунду нічого
-    @Published private(set) var resting = false
+    @Published private(set) var resting = true
     private var rest: DispatchWorkItem?
 
     func beginEditing(_ editor: InlineEditor, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
@@ -41,16 +48,21 @@ final class OverlayModel: ObservableObject {
             // Капсула з'являється одразу готовою (правка останнього диктування)
             liveHeight = Eased(Double(editor.height))
             actionsHeight = Eased(Double(LiveTextCard.actionsHeight))
+            cardWidth = Eased(Double(LiveTextCard.maxWidth))
             expansion = Eased(1)
             editorShownAt = -.infinity
         } else {
             if !liveMode {
                 liveHeight = Eased(Double(LiveTextCard.lineHeight))
                 expansion = Eased(0)
+                cardWidth = Eased(Double(OverlayPill.width(of: self, at: time)))
+                // У пігулці був лише олівець, без напису
+                editHint = nil
                 expansion.move(to: 1, at: time)
             }
             liveHeight.move(to: Double(editor.height), at: time)
             actionsHeight.move(to: Double(LiveTextCard.actionsHeight), at: time)
+            cardWidth.move(to: Double(LiveTextCard.maxWidth), at: time)
             editorShownAt = time
         }
         liveMode = true
@@ -70,6 +82,22 @@ final class OverlayModel: ObservableObject {
         wake()
     }
 
+    /// Підказка «після запису відкриється правка»; nil — ⌥ відпустили
+    func showEditHint(_ text: String?, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
+        guard editor == nil else { return }
+        if let text { editHint = text }
+        hintShown.move(to: text == nil ? 0 : 1, at: time)
+        // Пігулка лише розсувається, щоб умістити олівець
+        guard liveMode else { return }
+        actionsHeight.move(to: text == nil ? 0 : Double(LiveTextCard.actionsHeight), at: time)
+        fitWidth(at: time)
+    }
+
+    private func fitWidth(at time: TimeInterval) {
+        let hint = hintShown.target > 0 ? editHint.map(LiveTextCard.width(ofHint:)) ?? 0 : 0
+        cardWidth.move(to: min(Double(LiveTextCard.maxWidth), max(Double(OverlayPill.width), textWidth + Double(LiveTextCard.chrome), hint)), at: time)
+    }
+
     /// Капсула сховалася
     func endEditing() {
         guard editor != nil else { return }
@@ -79,10 +107,11 @@ final class OverlayModel: ObservableObject {
     private func wake() {
         if resting { resting = false }
         rest?.cancel()
-        guard phase == .editing else { return }
+        // Поки капсула зникає, рух ще триває — інакше вона завмерла б посеред нього
+        guard phase == .editing || phase == .hidden else { return }
         let work = DispatchWorkItem { [weak self] in self?.resting = true }
         rest = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (phase == .hidden ? 0.6 : 1.5), execute: work)
     }
 
     /// Текст під час диктування (Settings.livePreview). Його ніби пише невидиме перо: літери проступають
@@ -105,6 +134,9 @@ final class OverlayModel: ObservableObject {
         editor = nil
         actionsHeight = Eased()
         expansion = Eased(1)
+        cardWidth = Eased(Double(OverlayPill.width))
+        hintShown = Eased()
+        editHint = nil
         self.liveMode = liveMode
     }
 
@@ -114,6 +146,7 @@ final class OverlayModel: ObservableObject {
         liveHeight = Eased()
         firstTextAt = nil
         lastDraft = []
+        textWidth = 0
     }
 
     /// За скільки перо дописує нові літери: чернетку — приблизно до наступної (вони йдуть раз на 0,5 с),
@@ -183,6 +216,8 @@ final class OverlayModel: ObservableObject {
         fadingWords = fading
         liveWords = result
         liveHeight.move(to: Double(line + 1) * Double(LiveTextCard.lineHeight), at: time)
+        textWidth = max(textWidth, line > 0 ? lineWidth : x - space)
+        fitWidth(at: time)
     }
 
     /// Чернетка без того, що модель, найімовірніше, ще змінить: без розділових знаків у самому кінці
@@ -340,6 +375,11 @@ private func += (words: inout [FadingWord], word: FadingWord?) {
     if let word { words.append(word) }
 }
 
+/// Спільна тривалість усіх переходів капсули: індикатор, рамка, поява поля й кнопок ідуть разом
+enum Motion {
+    static let duration = 0.4
+}
+
 func smoothstep(_ value: Double) -> Double {
     let t = min(1, max(0, value))
     return t * t * (3 - 2 * t)
@@ -352,17 +392,18 @@ struct OverlayView: View {
     var body: some View {
         let hidden = model.phase == .hidden
         let live = model.liveMode
-        TimelineView(.animation(minimumInterval: nil, paused: hidden || model.resting)) { context in
+        TimelineView(.animation(minimumInterval: nil, paused: model.resting)) { context in
             let time = context.date.timeIntervalSinceReferenceDate
             if live {
-                LiveTextCard(model: model, time: time)
+                // Без переходу між ними: інакше в першу мить крізь капсулу проступала б пігулка
+                LiveTextCard(model: model, time: time).transition(.identity)
             } else {
-                OverlayPill(model: model, time: time)
+                OverlayPill(model: model, time: time).transition(.identity)
             }
         }
-        .scaleEffect(hidden ? (live ? 0.9 : 0.6) : 1, anchor: .bottom)
+        .scaleEffect(hidden ? (live ? 0.92 : 0.8) : 1, anchor: .bottom)
         .opacity(hidden ? 0 : 1)
-        .animation(live ? .spring(response: 0.38, dampingFraction: 0.86) : .spring(response: 0.32, dampingFraction: 0.72), value: hidden)
+        .animation(.spring(response: Motion.duration, dampingFraction: 1), value: hidden)
         .padding(.bottom, OverlayLayout.bottomInset)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
     }
@@ -426,13 +467,21 @@ struct LiveTextCard: View {
     /// Один рядок — та сама висота, що в капсули з одним рядком
     private static let vertical: CGFloat = (38 - lineHeight) / 2
     private static let leading: CGFloat = 14
-    private static let trailing: CGFloat = 18
+    private static let trailing: CGFloat = 16
     private static let indicatorSize: CGFloat = 14
     private static let gap: CGFloat = 10
     private static let fade: CGFloat = 28
     /// Рядок швидких дій під час редагування
     static let actionsHeight: CGFloat = 32
-    static var textWidth: CGFloat { maxWidth - leading - indicatorSize - gap - trailing }
+    /// Усе, що в ширині капсули не текст
+    static var chrome: CGFloat { leading + indicatorSize + gap + trailing }
+    static var textWidth: CGFloat { maxWidth - chrome }
+    private static let hintFont = NSFont.systemFont(ofSize: 12)
+
+    /// Ширина капсули, у яку вміщається підказка про правку: олівець і напис під текстом
+    static func width(ofHint text: String) -> Double {
+        ceil(NSAttributedString(string: text, attributes: [.font: hintFont]).size().width) + Double(chrome) + 20
+    }
 
     /// Ширина тексту одним рядком
     static func width(of text: String) -> Double {
@@ -460,7 +509,7 @@ struct LiveTextCard: View {
         let incoming = max(0, CGFloat(model.liveHeight.target) - content)
         let actions = CGFloat(model.actionsHeight.value(at: time))
         // Редактор проступає на місці тексту, який був під час диктування
-        let reveal = model.editor == nil ? 0 : smoothstep((time - model.editorShownAt) / 0.25)
+        let reveal = model.editor == nil ? 0 : smoothstep((time - model.editorShownAt) / Motion.duration)
         let expansion = CGFloat(model.expansion.value(at: time))
         VStack(alignment: .leading, spacing: 0) {
         HStack(alignment: .bottom, spacing: Self.gap) {
@@ -486,12 +535,30 @@ struct LiveTextCard: View {
                 }
             }
         }
-            if let editor = model.editor {
-                EditorActions(editor: editor)
-                    .frame(width: Self.maxWidth - Self.leading - Self.trailing + 8, height: Self.actionsHeight, alignment: .bottom)
-                    .frame(height: max(0, actions), alignment: .top)
-                    .clipped()
-                    .opacity(Double(actions / Self.actionsHeight))
+            if actions > 0.01 {
+                ZStack(alignment: .bottomLeading) {
+                    if let hint = model.editHint, reveal < 1 {
+                        HStack(spacing: 6) {
+                            Image(systemName: "pencil").font(.system(size: 11, weight: .medium)).foregroundStyle(RGB.palette(0).color)
+                                .frame(width: 14)
+                            Text(hint).font(Font(Self.hintFont)).foregroundStyle(Color.white.opacity(0.6))
+                        }
+                        .fixedSize()
+                        .frame(height: 24)
+                        .padding(.leading, Self.indicatorSize + Self.gap)
+                        .opacity(min(1, max(0, model.hintShown.value(at: time))) * (1 - reveal))
+                    }
+                    if let editor = model.editor {
+                        // Від кнопки до правого краю стільки ж, як до нижнього
+                        EditorActions(editor: editor)
+                            .frame(width: Self.maxWidth - Self.leading - Self.vertical)
+                            .opacity(reveal)
+                    }
+                }
+                .frame(width: Self.maxWidth - Self.leading - Self.vertical, height: Self.actionsHeight, alignment: .bottomLeading)
+                .frame(height: max(0, actions), alignment: .top)
+                .clipped()
+                .opacity(min(1, Double(actions / Self.actionsHeight)))
             }
         }
         .padding(.leading, Self.leading)
@@ -501,10 +568,10 @@ struct LiveTextCard: View {
         .frame(width: Self.maxWidth, alignment: .leading)
         .overlay(alignment: .bottomLeading) {
             // Смужки пігулки, з якої капсула розгортається, осідають і гаснуть
-            let bars = Double(1 - expansion) * (1 - smoothstep((time - model.editorShownAt) / 0.3))
+            let bars = Double(1 - expansion) * (1 - reveal)
             if bars > 0.01 { OverlayPill(model: model, time: time).bars.padding(.leading, Self.leading).padding(.bottom, 8 + max(0, actions)).opacity(bars) }
         }
-        .frame(width: OverlayPill.width + (Self.maxWidth - OverlayPill.width) * expansion, alignment: .leading)
+        .frame(width: CGFloat(model.cardWidth.value(at: time)), alignment: .leading)
         .clipShape(RoundedRectangle(cornerRadius: 19, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: 19, style: .continuous)
@@ -515,11 +582,11 @@ struct LiveTextCard: View {
             // Розпізнавання: градієнт пігулки повільно обходить контур
             RoundedRectangle(cornerRadius: 19, style: .continuous).strokeBorder(
                 AngularGradient(colors: [RGB.palette(0).color, RGB.palette(1.0 / 3).color, RGB.palette(2.0 / 3).color, RGB.palette(0).color],
-                                center: .center, angle: .degrees(time * 120)),
+                                center: .center, angle: .degrees(time * 90)),
                 lineWidth: 1)
-            .opacity(0.75 * phaseValue { $0 == .transcribing ? 1 : 0 })
+            .opacity(0.45 * phaseValue { $0 == .transcribing ? 1 : 0 })
         )
-        .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+        .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
     }
 
     /// Текст, що не вміщається, згасає біля країв
@@ -541,7 +608,7 @@ struct LiveTextCard: View {
 
     /// Значення, що плавно переходить між попередньою й поточною фазою, як анімація пігулки
     private func phaseValue(_ value: (OverlayPhase) -> Double) -> Double {
-        let blend = smoothstep((time - model.phaseChangedAt) / 0.5)
+        let blend = smoothstep((time - model.phaseChangedAt) / Motion.duration)
         let from = value(model.previousPhase), to = value(model.phase)
         return from + (to - from) * blend
     }
@@ -618,7 +685,8 @@ struct OverlayPill: View {
     private static let height: CGFloat = 20
     private static let indicatorSize: CGFloat = 14
     private static let gap: CGFloat = 10
-    private static let morphDuration = 0.35
+    /// Місце для олівця: після запису відкриється правка
+    private static let pencilWidth: CGFloat = 22
 
     private static var barsWidth: CGFloat {
         CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * barSpacing
@@ -626,6 +694,11 @@ struct OverlayPill: View {
 
     /// Ширина всієї пігулки
     static var width: CGFloat { indicatorSize + gap + barsWidth + 28 }
+
+    /// Ширина разом з олівцем, поки тримають ⌥
+    static func width(of model: OverlayModel, at time: TimeInterval) -> CGFloat {
+        width + pencilWidth * CGFloat(max(0, model.hintShown.value(at: time)))
+    }
 
     /// Самі смужки, на своєму місці, але без пігулки й індикатора
     var bars: some View {
@@ -637,12 +710,19 @@ struct OverlayPill: View {
         Canvas { context, _ in draw(context) }
             .frame(width: Self.indicatorSize + Self.gap + Self.barsWidth, height: Self.height)
             .padding(.horizontal, 14)
-            .frame(height: 36)
+            .frame(width: Self.width(of: model, at: time), height: 36, alignment: .leading)
+            .overlay(alignment: .trailing) {
+                let shown = min(1, max(0, model.hintShown.value(at: time)))
+                if shown > 0.01 {
+                    Image(systemName: "pencil").font(.system(size: 12, weight: .medium)).foregroundStyle(RGB.palette(0).color)
+                        .padding(.trailing, 13).opacity(shown)
+                }
+            }
             .background(
                 Capsule().fill(LinearGradient(colors: [Color(white: 0.17), Color(white: 0.07)], startPoint: .top, endPoint: .bottom))
             )
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.13), lineWidth: 0.5))
-            .shadow(color: .black.opacity(0.3), radius: 8, y: 3)
+            .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
     }
 
     // MARK: - Малювання
@@ -653,7 +733,7 @@ struct OverlayPill: View {
     }
 
     private func drawBars(_ context: GraphicsContext) {
-        let progress = min(1, max(0, (time - model.phaseChangedAt) / Self.morphDuration))
+        let progress = min(1, max(0, (time - model.phaseChangedAt) / Motion.duration))
         let blend = progress * progress * (3 - 2 * progress) // smoothstep
         let level = model.level(at: time)
         let from = model.previousPhase
@@ -701,7 +781,7 @@ struct OverlayPill: View {
 
     /// Індикатор фази з плавним переходом від попередньої — і в пігулці, і в капсулі режиму тексту
     static func drawIndicators(model: OverlayModel, time: TimeInterval, center: CGPoint, in context: GraphicsContext) {
-        let progress = min(1, max(0, (time - model.phaseChangedAt) / morphDuration))
+        let progress = min(1, max(0, (time - model.phaseChangedAt) / Motion.duration))
         let blend = progress * progress * (3 - 2 * progress)
         let level = model.level(at: time)
         for (phase, alpha) in [(model.previousPhase, 1 - blend), (model.phase, blend)] where alpha > 0.01 {
