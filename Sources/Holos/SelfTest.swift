@@ -275,6 +275,60 @@ enum SelfTest {
         return 0
     }
 
+    /// Правка останнього тексту після звичайної вставки: капсула вже стягнулася в кульку й має розгорнутися.
+    /// Вона справді на екрані, тож на кілька секунд забирає клавіатуру
+    @MainActor
+    static func checkLastEdit() -> Int32 {
+        _ = NSApplication.shared
+        NSApp.setActivationPolicy(.accessory)
+        NSApp.finishLaunching()
+        var failed = false
+        func wait(_ seconds: TimeInterval) {
+            let end = Date().addingTimeInterval(seconds)
+            while let event = NSApp.nextEvent(matching: .any, until: end, inMode: .default, dequeue: true) { NSApp.sendEvent(event) }
+        }
+        /// Ширина непрозорого на екрані, у пунктах
+        func width(_ window: NSWindow) -> CGFloat {
+            guard let view = window.contentView, let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) else { return 0 }
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            let columns = (0..<bitmap.pixelsWide).filter { x in
+                stride(from: 0, to: bitmap.pixelsHigh, by: 2).contains { (bitmap.colorAt(x: x, y: $0)?.alphaComponent ?? 0) > 0.9 }
+            }
+            guard let first = columns.first, let last = columns.last else { return 0 }
+            return CGFloat(last - first + 1) * view.bounds.width / CGFloat(bitmap.pixelsWide)
+        }
+        for live in [true, false] {
+            // Кулька вже зникла; ще на екрані; зникла після попередньої правки
+            for (name, pause, editedBefore) in [("після вставки", 1.6, false), ("поки видно кульку", 0.5, false), ("після правки", 1.6, true)] {
+                let overlay = OverlayController()
+                let known = Set(NSApp.windows.map(\.windowNumber))
+                overlay.model.beginRecording(liveMode: live)
+                overlay.show(.recording)
+                if live { overlay.model.setLiveText("Треба перевірити", final: true) }
+                wait(0.3)
+                if editedBefore {
+                    overlay.edit("Треба перевірити") { _ in }
+                    wait(0.3)
+                    overlay.model.editor?.onInsert?()
+                }
+                overlay.show(.done)
+                overlay.hide(after: OverlayController.doneDuration)
+                wait(pause)
+                overlay.edit("Треба перевірити оплату") { _ in }
+                wait(1)
+                let window = NSApp.windows.first { $0.level == .statusBar && !known.contains($0.windowNumber) }
+                let shown = window.map(width) ?? 0
+                let ok = abs(shown - LiveTextCard.maxWidth) < 4 && window?.isKeyWindow == true
+                print(ok ? "✓" : "✗", "\(live ? "текст" : "пігулка"), \(name): ширина \(Int(shown))")
+                failed = failed || !ok
+                overlay.model.editor?.onCancel?()
+                overlay.hide()
+                wait(0.5)
+            }
+        }
+        return failed ? 1 : 0
+    }
+
     /// Контракт дій у капсулі й плагінів. Без вікна, тож клавіатури не забирає
     @MainActor
     static func checkActions() -> Int32 {

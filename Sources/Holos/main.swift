@@ -75,7 +75,7 @@ if let i = CommandLine.arguments.firstIndex(of: "--postprocess"), i + 1 < Comman
         guard let j = CommandLine.arguments.firstIndex(of: name), j + 1 < CommandLine.arguments.count else { return nil }
         return CommandLine.arguments[j + 1]
     }
-    let replacements = option("--rules").map { Replacements(Replacements.parse($0)) } 
+    let replacements = option("--rules").map { Replacements(Replacements.parse($0)) }
         ?? PluginManager.shared.plugin(ReplacementsPlugin.self)?.replacements ?? Replacements([])
     exit(SelfTest.postprocess(CommandLine.arguments[i + 1], replacements: replacements,
                               before: option("--before"), after: option("--after")))
@@ -120,6 +120,11 @@ if CommandLine.arguments.contains("--suggest-replacements") {
         print(rules.map { "\($0.from) → \($0.to)" }.joined(separator: "; "))
     }
     exit(0)
+}
+
+// Правка останнього тексту після вставки: --check-last-edit
+if CommandLine.arguments.contains("--check-last-edit") {
+    exit(MainActor.assumeIsolated { SelfTest.checkLastEdit() })
 }
 
 // Контракт дій у капсулі: --check-actions

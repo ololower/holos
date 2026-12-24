@@ -48,6 +48,8 @@ final class OverlayModel: ObservableObject {
 
     func beginEditing(_ editor: InlineEditor, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
         if phase == .hidden || !liveMode { clearLiveText() }
+        // Після попередньої вставки капсула лишилася кулькою
+        if phase == .hidden { collapse = Eased() } else { collapse.move(to: 0, at: time) }
         if phase == .hidden {
             // Капсула з'являється одразу готовою (правка останнього диктування)
             liveHeight = Eased(Double(editor.height))
