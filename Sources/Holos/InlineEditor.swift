@@ -18,8 +18,9 @@ final class InlineEditor: NSObject, NSTextViewDelegate, ObservableObject {
     @Published private(set) var offers: [ActionOffer] = []
     @Published private(set) var status: ActionStatus?
     private var finished = false
-    /// Номер запуску: відповідь попередньої дії не сплутати з відповіддю нинішньої
-    private var runs = 0
+    /// Дія, що працює зараз: відповідь попередньої не сплутати з її відповіддю
+    private weak var host: ActionHost?
+    private var runningAction: EditorAction?
     /// Курсор над пропозицією — замість неї видно, як її виконати
     @Published var showsHint = false
     private var pendingSuggest: DispatchWorkItem?
@@ -111,6 +112,7 @@ final class InlineEditor: NSObject, NSTextViewDelegate, ObservableObject {
         textView.isSelectable = false
         pendingSuggest?.cancel()
         finished = true
+        host = nil
         onInsert = nil
         onCancel = nil
     }
@@ -127,9 +129,7 @@ final class InlineEditor: NSObject, NSTextViewDelegate, ObservableObject {
     // MARK: - Дії
 
     var input: ActionInput {
-        let range = textView.selectedRange()
-        return ActionInput(text: text, selection: range.length > 0 ? (text as NSString).substring(with: range) : nil,
-                           original: original, language: language)
+        ActionInput(text: text, selectedRange: textView.selectedRange(), original: original, language: language)
     }
 
     /// Перша дія, якій є що запропонувати: її видно ліворуч під текстом
@@ -148,38 +148,43 @@ final class InlineEditor: NSObject, NSTextViewDelegate, ObservableObject {
     /// `items` — вибрані частини; порожньо — усе, що дія пропонує
     func run(_ action: EditorAction, items: [ActionItem] = []) {
         refreshOffers()
-        guard !finished, status?.isRunning != true, let i = actions.firstIndex(where: { $0 === action }), offers[i].isEnabled else { return }
-        let input = input, range = textView.selectedRange()
+        guard !finished, host == nil, let i = actions.firstIndex(where: { $0 === action }), offers[i].isEnabled else { return }
+        let input = input
+        let host = ActionHost(editor: self, input: input)
+        self.host = host
+        runningAction = action
         status = .running(offers[i].title)
-        runs += 1
-        let number = runs
-        action.run(input, items: items) { [weak self] result in
-            guard let self, !self.finished, self.runs == number, self.status?.isRunning == true else { return }
-            self.show(result, of: action, input: input, range: range)
-        }
+        action.run(input, items: items, host: host)
     }
 
-    private func show(_ result: ActionResult, of action: EditorAction, input: ActionInput, range: NSRange) {
-        switch result {
-        case .message(let text):
-            status = nil
-            refreshOffers()
-            // Збережено одну заміну з двох — видно другу, а не «Збережено»
-            if highlighted?.action !== action { status = .done(text) }
-        case .failure(let text):
-            status = .failed(text)
-        case .replace(let new):
-            // Поки дія працювала, текст правили далі — чужої роботи не затираємо
-            guard text == input.text else { return status = .failed("Текст уже змінено") }
-            status = nil
-            textView.insertText(new, replacementRange: input.selection == nil ? NSRange(location: 0, length: (text as NSString).length) : range)
-            refreshOffers()
-        }
+    // Для ActionHost
+
+    func isRunning(_ host: ActionHost) -> Bool { self.host === host && !finished }
+
+    func replace(_ range: NSRange, with new: String) -> Bool {
+        guard textView.isEditable else { return false }
+        textView.insertText(new, replacementRange: range)
+        return true
+    }
+
+    func select(_ range: NSRange) {
+        textView.setSelectedRange(range)
+        textView.scrollRangeToVisible(range)
+    }
+
+    func end(_ host: ActionHost, _ result: ActionStatus?) {
+        guard isRunning(host) else { return }
+        self.host = nil
+        status = nil
+        refreshOffers()
+        // Збережено одну заміну з двох — видно другу, а не «Збережено»
+        if case .done = result, highlighted?.action === runningAction { return }
+        status = result
     }
 
     /// Що робить сполучення клавіш; nil — нічого, хай обробляє саме поле
     private func command(for shortcut: Shortcut) -> (() -> Void)? {
-        if shortcut == ActionCatalog.menuShortcut { return { [self] in menu.showMenu(for: self) } }
+        if shortcut == EditorShortcuts.menu { return { [self] in menu.showMenu(for: self) } }
         return actions.first { $0.shortcut == shortcut }.map { action in { [self] in run(action) } }
     }
 

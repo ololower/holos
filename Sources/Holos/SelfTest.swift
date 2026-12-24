@@ -147,7 +147,7 @@ enum SelfTest {
         let detected = whisper != nil && language == DictationLanguage.auto ? ", визначено: \(whisper?.lastLanguage ?? "?")" : ""
         print(String(format: "Розпізнано за %.2f с (мова: %@%@):", Date().timeIntervalSince(start), language, detected))
         print(text)
-        let replaced = Settings.shared.replacements.apply(to: text)
+        let replaced = PluginManager.shared.textProcessor(text)
         if replaced != text {
             print("Після замін:")
             print(replaced)
@@ -233,9 +233,9 @@ enum SelfTest {
         AppStatus.shared.accessibilityAllowed = true
         let controller = SettingsWindowController()
         guard let window = controller.window else { return 1 }
-        for tab in SettingsWindowController.Tab.allCases {
+        for (i, tab) in (SettingsWindowController.Tab.builtIn + SettingsWindowController.Tab.added(by: .shared)).enumerated() {
             controller.select(tab)
-            guard snapshot(window, to: directory, name: "settings-\(tab.rawValue)") else { return 1 }
+            guard snapshot(window, to: directory, name: "settings-\(i)") else { return 1 }
         }
         // Прокручений вміст не має налізати на назву розділу
         controller.select(.general)
@@ -275,7 +275,7 @@ enum SelfTest {
         return 0
     }
 
-    /// Контракт дій у капсулі. Без вікна, тож клавіатури не забирає
+    /// Контракт дій у капсулі й плагінів. Без вікна, тож клавіатури не забирає
     @MainActor
     static func checkActions() -> Int32 {
         _ = NSApplication.shared
@@ -287,13 +287,14 @@ enum SelfTest {
         /// Дія, яка відповідає, коли скаже тест
         final class Probe: EditorAction {
             static let id = "probe"
+            let help = ""
             var inputs: [ActionInput] = []
-            var finish: ((ActionResult) -> Void)?
+            var host: ActionHost?
             var enabled = true
             func offer(for input: ActionInput) -> ActionOffer { ActionOffer(title: "Проба", isEnabled: enabled) }
-            func run(_ input: ActionInput, items: [ActionItem], finish: @escaping (ActionResult) -> Void) {
+            func run(_ input: ActionInput, items: [ActionItem], host: ActionHost) {
                 inputs.append(input)
-                self.finish = finish
+                self.host = host
             }
         }
         func view(_ editor: InlineEditor) -> NSTextView { editor.scrollView.documentView as! NSTextView }
@@ -302,42 +303,36 @@ enum SelfTest {
             editor.refreshOffers()
         }
 
-        let catalog = ActionCatalog.all(settings: .shared)
-        let shortcuts = catalog.compactMap(\.shortcut)
-        check("каталог: назви не повторюються", Set(catalog.map(\.id)).count == catalog.count)
-        check("каталог: сполучення вільні й не повторюються", shortcuts.allSatisfy { s in
-            !ActionCatalog.reserved.contains(s) && shortcuts.filter { $0 == s }.count == 1
-        })
-
         let probe = Probe()
         let editor = InlineEditor("один два три", actions: [probe], language: "uk")
         view(editor).setSelectedRange(NSRange(location: 5, length: 3))
         editor.run(probe)
-        check("вхід: текст, виділення, оригінал, мова",
-              probe.inputs == [ActionInput(text: "один два три", selection: "два", original: "один два три", language: "uk")])
+        check("вхід: текст, виділення, оригінал, мова", probe.inputs == [ActionInput(
+            text: "один два три", selectedRange: NSRange(location: 5, length: 3), original: "один два три", language: "uk")]
+            && probe.inputs[0].selection == "два")
         check("поки працює — видно назву", editor.status == .running("Проба"))
         editor.run(probe)
         check("друга дія чекає на першу", probe.inputs.count == 1)
-        probe.finish?(.replace("2"))
-        check("заміна лише виділеного", editor.text == "один 2 три" && editor.status == nil)
-        probe.finish?(.replace("ще раз"))
-        check("повторна відповідь нічого не робить", editor.text == "один 2 три")
+        check("заміна виділеного", probe.host?.replace(with: "двадцять два") == true && editor.text == "один двадцять два три")
+        check("далі — заміна вже нового", probe.host?.replace(with: "2") == true && editor.text == "один 2 три")
+        check("виділення", probe.host?.select(NSRange(location: 0, length: 4)) == true && view(editor).selectedRange() == NSRange(location: 0, length: 4))
+        check("за межами тексту — ні", probe.host?.select(NSRange(location: 5, length: 50)) == false
+            && probe.host?.replace(NSRange(location: 50, length: 1), with: "x") == false && editor.text == "один 2 три")
+        probe.host?.finish()
+        check("кінець без повідомлення", editor.status == nil)
+        check("після кінця функції не діють", probe.host?.replace(with: "ще раз") == false && editor.text == "один 2 три")
         view(editor).setSelectedRange(NSRange(location: 0, length: 0))
+        let first = probe.host
         editor.run(probe)
-        let first = probe.finish
-        probe.finish?(.message("Так"))
-        editor.run(probe)
-        first?(.message("Ще раз"))
+        first?.finish("Ще раз")
         check("запізніла відповідь не завершує наступної дії", editor.status == .running("Проба"))
         check("без виділення — nil, оригінал лишається", probe.inputs.last?.selection == nil && probe.inputs.last?.original == "один два три")
-        probe.finish?(.replace("усе нове"))
-        check("заміна всього тексту", editor.text == "усе нове")
-        editor.run(probe)
+        check("заміна всього тексту", probe.host?.replace(with: "усе нове") == true && editor.text == "усе нове")
         type("правлю далі", in: editor)
-        probe.finish?(.replace("старе"))
-        check("текст змінили тим часом — не затираємо", editor.text == "правлю далі" && editor.status == .failed("Текст уже змінено"))
+        check("текст змінили тим часом — не затираємо", probe.host?.replace(with: "старе") == false
+            && editor.text == "правлю далі" && editor.status == .failed("Текст уже змінено"))
         editor.run(probe)
-        probe.finish?(.failure("Немає мережі"))
+        probe.host?.fail("Немає мережі")
         check("помилку видно", editor.status == .failed("Немає мережі"))
         probe.enabled = false
         let count = probe.inputs.count
@@ -346,8 +341,7 @@ enum SelfTest {
         probe.enabled = true
         editor.run(probe)
         editor.finish()
-        probe.finish?(.replace("пізно"))
-        check("після вставки результат ігнорується", editor.text == "правлю далі")
+        check("після вставки функції не діють", probe.host?.replace(with: "пізно") == false && editor.text == "правлю далі")
 
         // Дві дії разом: пропозиція однієї не ховає результату іншої
         var stored: [ReplacementRule] = []
@@ -356,7 +350,7 @@ enum SelfTest {
         type("Треба перевірити Stripe і Filament", in: both)
         check("видно пропозицію другої дії", both.highlighted?.action === save && both.highlighted?.offer.items.count == 2)
         both.run(probe)
-        probe.finish?(.message("Готово"))
+        probe.host?.finish("Готово")
         check("результат видно попри пропозицію", both.status == .done("Готово"))
         let menu = both.menu.menu(for: both)
         check("меню: обидві дії, частини, «Скасувати»", menu.items.map(\.title)
@@ -368,6 +362,41 @@ enum SelfTest {
         check("потім «Збережено»", stored.map(\.to) == ["Filament", "Stripe"] && both.status == .done("Збережено"))
         both.run(save)
         check("більше нічого зберігати", stored.count == 2)
+
+        // Плагіни — у власному сховищі, справжніх налаштувань тест не чіпає
+        let suite = "local.holos.check-actions"
+        guard let defaults = UserDefaults(suiteName: suite) else { return 1 }
+        defaults.removePersistentDomain(forName: suite)
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let old = try? JSONEncoder().encode([ReplacementRule(from: "страйп", to: "Stripe")])
+        defaults.set(old, forKey: "replacementRules")
+        let plugins = PluginManager(PluginManager.all, defaults: defaults)
+        let ids = plugins.infos.map(\.id), actions = plugins.actions, shortcuts = actions.compactMap(\.shortcut)
+        check("плагіни: назви не повторюються", Set(ids).count == ids.count && Set(actions.map(\.id)).count == actions.count)
+        check("плагіни: сполучення вільні й не повторюються", shortcuts.allSatisfy { s in
+            !EditorShortcuts.reserved.contains(s) && shortcuts.filter { $0 == s }.count == 1
+        })
+        let tab = SettingsWindowController.Tab.plugin("replacements")
+        func works(_ plugins: PluginManager) -> [Bool] {
+            [plugins.textProcessor("це страйп") == "це Stripe", plugins.names == ["Stripe"], plugins.actions.contains { $0 is SaveReplacementsAction },
+             SettingsWindowController.Tab.added(by: plugins).contains(tab)]
+        }
+        check("плагін увімкнено типово, старі заміни на місці", works(plugins) == [true, true, true, true])
+        check("старі заміни лише прочитано", defaults.data(forKey: "plugin.replacements.rules") == nil && defaults.data(forKey: "replacementRules") == old)
+        let process = plugins.textProcessor
+        plugins.setEnabled(false, "replacements")
+        check("вимкнули — зникло все: обробка, назви, дія, розділ", works(plugins) == [false, false, false, false])
+        check("розпочате диктування закінчується, як почалося", process("це страйп") == "це Stripe")
+        let without = InlineEditor("страйп", actions: plugins.actions)
+        type("Stripe", in: without)
+        check("вимкнули — у капсулі лише «Скасувати»", without.highlighted == nil && without.menu.menu(for: without).items.map(\.title) == ["Скасувати"])
+        let restarted = PluginManager(PluginManager.all, defaults: defaults)
+        check("після перезапуску так і вимкнено", works(restarted) == [false, false, false, false])
+        restarted.setEnabled(true, "replacements")
+        check("увімкнули — повернулося з даними", works(restarted) == [true, true, true, true])
+        restarted.plugin(ReplacementsPlugin.self)?.rules.append(ReplacementRule(from: "кубер", to: "Kubernetes"))
+        let saved = PluginManager(PluginManager.all, defaults: defaults)
+        check("нове зберігається у власному місці", saved.textProcessor("страйп і кубер") == "Stripe і Kubernetes" && defaults.data(forKey: "replacementRules") == old)
         return failed ? 1 : 0
     }
 
@@ -448,11 +477,11 @@ enum SelfTest {
         }
         _ = NSApplication.shared
         NSApp.setActivationPolicy(.accessory)
-        let settings = Settings.shared
-        settings.replacementRules = (1...30).map { ReplacementRule(from: "слово\($0)", to: "Назва\($0)") }
+        guard let plugin = PluginManager.shared.plugin(ReplacementsPlugin.self) else { return 1 }
+        plugin.rules = (1...30).map { ReplacementRule(from: "слово\($0)", to: "Назва\($0)") }
         let controller = SettingsWindowController()
         guard let window = controller.window else { return 1 }
-        controller.select(.replacements)
+        controller.select(.plugin("replacements"))
         window.setFrameOrigin(NSPoint(x: -10_000, y: -10_000))
         window.orderFrontRegardless()
         func wait(_ seconds: TimeInterval) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
@@ -477,22 +506,22 @@ enum SelfTest {
         wait(1)
         click(251, 458)
         wait(1)
-        check("«+» додає рядок", settings.replacementRules.count == 31)
+        check("«+» додає рядок", plugin.rules.count == 31)
         let field = window.firstResponder as? NSTextView
         check("одразу можна писати", field != nil)
         field?.insertText("кубер", replacementRange: NSRange(location: NSNotFound, length: 0))
         wait(0.3)
-        check("текст у новому рядку", settings.replacementRules.last?.from == "кубер")
+        check("текст у новому рядку", plugin.rules.last?.from == "кубер")
         window.makeFirstResponder(nil)
         click(278, 458)
         wait(0.5)
-        check("«−» видаляє вибраний", settings.replacementRules.count == 30)
+        check("«−» видаляє вибраний", plugin.rules.count == 30)
         window.undoManager?.undo()
         wait(0.3)
-        check("⌘Z повертає його", settings.replacementRules.count == 31 && settings.replacementRules.last?.from == "кубер")
+        check("⌘Z повертає його", plugin.rules.count == 31 && plugin.rules.last?.from == "кубер")
         window.undoManager?.redo()
         wait(0.3)
-        check("⇧⌘Z видаляє знову", settings.replacementRules.count == 30)
+        check("⇧⌘Z видаляє знову", plugin.rules.count == 30)
         window.orderOut(nil)
         return failed ? 1 : 0
     }

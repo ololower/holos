@@ -114,13 +114,6 @@ final class Settings: ObservableObject {
         didSet { defaults.set(livePreview, forKey: "livePreview") }
     }
 
-    /// Заміни після розпізнавання (див. Replacements)
-    @Published var replacementRules: [ReplacementRule] {
-        didSet { defaults.set(try? JSONEncoder().encode(replacementRules), forKey: "replacementRules") }
-    }
-
-    var replacements: Replacements { Replacements(replacementRules) }
-
     /// Запускати Holos знову, якщо він аварійно завершився (див. Watchdog)
     @Published var restartAfterCrash: Bool {
         didSet { defaults.set(restartAfterCrash, forKey: "restartAfterCrash") }
@@ -243,16 +236,6 @@ final class Settings: ObservableObject {
         for key in ["keepMicrophoneWarm", "experimentalFastLongPhrases", "correctionServer", "correctionModel",
                     "correctionEnabled", "correctionEndpoint"] {
             defaults.removeObject(forKey: key)
-        }
-        if let data = defaults.data(forKey: "replacementRules"),
-           let rules = try? JSONDecoder().decode([ReplacementRule].self, from: data) {
-            replacementRules = rules
-        } else {
-            // Раніше заміни були текстом «що → на що» по рядку
-            let migrated = Replacements.parse(defaults.string(forKey: "replacements") ?? "")
-            replacementRules = migrated
-            defaults.set(try? JSONEncoder().encode(migrated), forKey: "replacementRules")
-            defaults.removeObject(forKey: "replacements")
         }
         restartAfterCrash = defaults.object(forKey: "restartAfterCrash") as? Bool ?? true
         for engine in SpeechEngines.all {

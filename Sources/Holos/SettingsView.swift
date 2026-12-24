@@ -113,6 +113,7 @@ private struct LanguageMismatchRow: View {
 // MARK: - Загальні
 
 struct GeneralPane: View {
+    @ObservedObject private var plugins = PluginManager.shared
     @ObservedObject private var settings = Settings.shared
     @ObservedObject private var status = AppStatus.shared
     @State private var launchAtLogin = SMAppService.mainApp.status == .enabled
@@ -185,7 +186,9 @@ struct GeneralPane: View {
             } header: {
                 Text("Поправити текст перед вставкою")
             } footer: {
-                Footnote("Текст можна поправити просто в капсулі внизу екрана. ↵ — вставити, ⌘S — зберегти заміну для виправленого слова, ⌘K — інші дії, ⌥↵ — новий рядок, esc — скасувати.")
+                Footnote("Текст можна поправити просто в капсулі внизу екрана. " + (["↵ — вставити"]
+                    + plugins.actions.compactMap { action in action.shortcut.map { "\($0.title) — \(action.help)" } }
+                    + ["⌘K — інші дії", "⌥↵ — новий рядок", "esc — скасувати"]).joined(separator: ", ") + ".")
             }
 
             Section {
@@ -564,187 +567,5 @@ struct RecognitionPane: View {
         }
         settings.use(url.path, engine: engine)
         models = InstalledModel.scan()
-    }
-}
-
-// MARK: - Заміни
-
-/// Таблиця замін, як «Заміна тексту» в налаштуваннях клавіатури macOS
-struct ReplacementsPane: View {
-    @ObservedObject private var settings = Settings.shared
-    @State private var selection = Set<ReplacementRule.ID>()
-    @State private var filter = ""
-    @FocusState private var editedRule: ReplacementRule.ID?
-    @Environment(\.undoManager) private var undoManager
-    @State private var sample = ""
-    /// Сортування за колонкою (клік по заголовку). Заміни діють зверху вниз, тож воно змінює й порядок застосування.
-    @State private var sortOrder: [KeyPathComparator<ReplacementRule>] = []
-
-    // Без Form: у згрупованій формі вкладений List чи Table не прокручується — SwiftUI вимикає йому
-    // прокрутку, і колесо миші гортає саму форму. Тож таблиця — єдине, що тут прокручується.
-    var body: some View {
-        ScrollViewReader { proxy in
-            VStack(alignment: .leading, spacing: 8) {
-                VStack(spacing: 0) {
-                    Table(shownRules, selection: $selection, sortOrder: $sortOrder) {
-                        TableColumn("Модель пише", value: \.from) { rule in
-                            TextField("", text: binding(rule.id, \.from), prompt: Text("пі ейч пі шторм"))
-                                .focused($editedRule, equals: rule.id)
-                        }
-                        TableColumn("Замінити на", value: \.to) { rule in
-                            TextField("", text: binding(rule.id, \.to), prompt: Text("прибрати"))
-                        }
-                    }
-                    .tableStyle(.inset(alternatesRowBackgrounds: false))
-                    .onChange(of: sortOrder) { _, order in
-                        change("Сортування") { settings.replacementRules.sort(using: order) }
-                    }
-                    .onDeleteCommand(perform: removeSelected)
-                    .frame(minHeight: 120, maxHeight: .infinity)
-                    .overlay {
-                        if settings.replacementRules.isEmpty {
-                            ContentUnavailableView("Замін поки немає", systemImage: "character.cursor.ibeam",
-                                                   description: Text("Натисніть +, щоб додати слово, яке модель пише не так."))
-                        } else if shownRules.isEmpty {
-                            ContentUnavailableView.search(text: filter)
-                        }
-                    }
-                    Divider()
-                    HStack(spacing: 12) {
-                        Button { add(scrollingWith: proxy) } label: { Image(systemName: "plus") }
-                            .help("Додати заміну")
-                        Button(action: removeSelected) { Image(systemName: "minus") }
-                            .help("Видалити вибрані")
-                            .disabled(selection.isEmpty)
-                        Spacer()
-                        Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
-                        TextField("Знайти заміну", text: $filter)
-                            .textFieldStyle(.plain)
-                            .frame(width: 150)
-                    }
-                    .buttonStyle(.borderless)
-                    .padding(.horizontal, 10)
-                    .frame(height: 30)
-                }
-                // Кнопки під таблицею в тій самій картці, як у списках Системних параметрів
-                .background(.quinary)
-                .clipShape(.rect(cornerRadius: 10))
-                .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(.separator).allowsHitTesting(false) }
-                if hasDuplicates {
-                    HStack {
-                        Footnote("Є повтори в колонці «Модель пише»: діє лише перша заміна з такою фразою.", warning: true)
-                        Button("Прибрати повтори", action: removeDuplicates)
-                    }
-                }
-                Footnote("Діє на цілі слова, регістр не важить. Зірочка — будь-яке закінчення: «страйп*» замінить і «страйпом». Порожня права колонка прибирає слово. Заміни діють згори вниз, тож довші фрази ставте вище.")
-
-                Divider().padding(.vertical, 6)
-
-                // Рядок «Вставиться» є завжди, щоб вікно не стрибало з першою літерою
-                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 8, verticalSpacing: 8) {
-                    GridRow {
-                        Text("Перевірити")
-                        TextField("", text: $sample, prompt: Text("відкрий пі ейч пі шторм"))
-                            .textFieldStyle(.roundedBorder)
-                    }
-                    GridRow {
-                        Text("Вставиться")
-                        // Не більше трьох рядків: інакше вікно росте з кожним рядком довгого тексту
-                        Text(sample.isEmpty ? "—" : preview)
-                            .lineLimit(3)
-                            .truncationMode(.middle)
-                            .help(preview)
-                            .textSelection(.enabled)
-                            .foregroundStyle(sample.isEmpty ? .secondary : .primary)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                }
-            }
-            .padding(20)
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
-        }
-    }
-
-    private var preview: String {
-        let result = settings.replacements.apply(to: sample)
-        return result.isEmpty ? "(нічого — усе прибрано)" : result
-    }
-
-    /// Нова заміна — внизу, і таблиця прокручується до неї. Одразу scrollTo не діє:
-    /// рядка в таблиці ще немає, тож чекаємо, поки вона оновиться.
-    private func add(scrollingWith proxy: ScrollViewProxy) {
-        let rule = ReplacementRule(from: "", to: "")
-        filter = ""
-        change("Додавання") { settings.replacementRules.append(rule) }
-        selection = [rule.id]
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) {
-            withAnimation { proxy.scrollTo(rule.id, anchor: .bottom) }
-            // Рядок уже видно — одразу можна писати
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { editedRule = rule.id }
-        }
-    }
-
-    private static func normalized(_ rule: ReplacementRule) -> String {
-        rule.from.trimmingCharacters(in: .whitespaces).lowercased()
-    }
-
-    private var hasDuplicates: Bool {
-        var seen = Set<String>()
-        return settings.replacementRules.contains { rule in
-            let key = Self.normalized(rule)
-            return !key.isEmpty && !seen.insert(key).inserted
-        }
-    }
-
-    /// Лишає першу заміну з кожної фрази
-    private func removeDuplicates() {
-        var seen = Set<String>()
-        change("Видалення") {
-            settings.replacementRules.removeAll { rule in
-                let key = Self.normalized(rule)
-                return !key.isEmpty && !seen.insert(key).inserted
-            }
-        }
-        selection = []
-    }
-
-    private func removeSelected() {
-        guard !selection.isEmpty else { return }
-        change("Видалення") { settings.replacementRules.removeAll { selection.contains($0.id) } }
-        selection = []
-    }
-
-    private var shownRules: [ReplacementRule] {
-        guard !filter.isEmpty else { return settings.replacementRules }
-        return settings.replacementRules.filter {
-            $0.from.localizedCaseInsensitiveContains(filter) || $0.to.localizedCaseInsensitiveContains(filter)
-        }
-    }
-
-    /// Зміна таблиці, яку можна скасувати через ⌘Z
-    private func change(_ name: String, _ body: () -> Void) {
-        let before = settings.replacementRules
-        body()
-        Self.registerUndo(to: before, name: name, in: undoManager)
-    }
-
-    private static func registerUndo(to rules: [ReplacementRule], name: String, in manager: UndoManager?) {
-        manager?.registerUndo(withTarget: Settings.shared) { [weak manager] settings in
-            let current = settings.replacementRules
-            settings.replacementRules = rules
-            registerUndo(to: current, name: name, in: manager)
-        }
-        manager?.setActionName(name)
-    }
-
-    /// Прив'язка до поля правила за id: Table віддає рядки за значенням
-    private func binding(_ id: ReplacementRule.ID, _ field: WritableKeyPath<ReplacementRule, String>) -> Binding<String> {
-        Binding(
-            get: { settings.replacementRules.first { $0.id == id }?[keyPath: field] ?? "" },
-            set: { value in
-                guard let index = settings.replacementRules.firstIndex(where: { $0.id == id }) else { return }
-                settings.replacementRules[index][keyPath: field] = value
-            }
-        )
     }
 }

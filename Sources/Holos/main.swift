@@ -75,7 +75,8 @@ if let i = CommandLine.arguments.firstIndex(of: "--postprocess"), i + 1 < Comman
         guard let j = CommandLine.arguments.firstIndex(of: name), j + 1 < CommandLine.arguments.count else { return nil }
         return CommandLine.arguments[j + 1]
     }
-    let replacements = option("--rules").map { Replacements(Replacements.parse($0)) } ?? Settings.shared.replacements
+    let replacements = option("--rules").map { Replacements(Replacements.parse($0)) } 
+        ?? PluginManager.shared.plugin(ReplacementsPlugin.self)?.replacements ?? Replacements([])
     exit(SelfTest.postprocess(CommandLine.arguments[i + 1], replacements: replacements,
                               before: option("--before"), after: option("--after")))
 }

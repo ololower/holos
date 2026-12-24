@@ -31,11 +31,11 @@ enum TextInserter {
     private static let openers: Set<Character> = ["(", "[", "{", "«", "„", "/"]
 
     static func insert(_ text: String) {
-        paste(prepared(text, around: surroundings(), names: Settings.shared.replacements.names))
+        paste(prepared(text, around: surroundings(), names: PluginManager.shared.names))
     }
 
     /// Текст, як він вставиться: перша літера за контекстом і пробіли навколо
-    /// `names` — назви, які лишаються з великої й усередині речення (Replacements.names)
+    /// `names` — назви, які лишаються з великої й усередині речення (Plugin.names)
     static func prepared(_ text: String, around: Surroundings?, names: [String] = []) -> String {
         spaced(recased(text, around: around, names: names), around: around)
     }

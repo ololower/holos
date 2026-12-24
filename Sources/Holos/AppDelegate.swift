@@ -21,7 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var journalEntry: (entry: Journal.Entry, samples: [Float])?
     private let hotkey = HotkeyMonitor()
     private lazy var overlay = OverlayController()
-    private lazy var actions = ActionCatalog.all(settings: settings)
+    private let plugins = PluginManager.shared
     /// Уся робота з моделями — лише в цій черзі
     private let work = DispatchQueue(label: "holos.recognition", qos: .userInitiated)
 
@@ -348,7 +348,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         overlay.show(.transcribing)
 
         let language = settings.language
-        let replacements = settings.replacements
+        let process = plugins.textProcessor
         let options = settings.options(for: settings.engine)
         let seconds = Double(samples.count) / AudioRecorder.sampleRate
         let started = Date()
@@ -357,7 +357,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let modelName = settings.engine.title(forModel: settings.activeModelPath)
         work.async { [weak self, engine] in
             let raw = engine.transcribe(samples, language: language, options: options)
-            let text = replacements.apply(to: raw)
+            let text = process(raw)
             let recognizeSeconds = Date().timeIntervalSince(started)
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -407,7 +407,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// Правка тексту (вже із замінами) просто в капсулі. Вставляється те, що в ній видно;
     /// `finished` отримує вставлений текст ("" — скасовано).
     private func edit(_ text: String, journalID: String?, finished: @escaping (String) -> Void) {
-        overlay.edit(text, actions: actions, language: settings.language) { [weak self] result in
+        overlay.edit(text, actions: plugins.actions, language: settings.language) { [weak self] result in
             guard let self else { return }
             let edited = (result ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
             guard !edited.isEmpty else {
@@ -451,14 +451,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         guard let previewEngine else { return }
         previewCancel.reset()
         let language = settings.language
-        let replacements = settings.replacements
+        let process = plugins.textProcessor
         work.async { previewEngine.resetPreview() }
         previewTimer = Timer.scheduledTimer(withTimeInterval: previewInterval, repeats: true) { [weak self] _ in
-            self?.updatePreview(previewEngine, language: language, options: options, replacements: replacements)
+            self?.updatePreview(previewEngine, language: language, options: options, process: process)
         }
     }
 
-    private func updatePreview(_ engine: LivePreviewEngine, language: String, options: EngineOptions, replacements: Replacements) {
+    private func updatePreview(_ engine: LivePreviewEngine, language: String, options: EngineOptions, process: @escaping (String) -> String) {
         guard phase == .recording, !previewInFlight else { return }
         let samples = recorder.snapshot()
         guard samples.count >= Int(AudioRecorder.sampleRate * 0.4) else { return }
@@ -468,7 +468,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         work.async { [weak self] in
             let started = Date()
             let raw = engine.preview(samples, language: language, options: options) { cancel.isCancelled(generation) }
-            let text = replacements.apply(to: raw)
+            let text = process(raw)
             let seconds = Date().timeIntervalSince(started)
             DispatchQueue.main.async {
                 guard let self else { return }

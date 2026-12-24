@@ -1,20 +1,19 @@
 import Foundation
 
-/// Дія над текстом у капсулі: пункт меню за стрілкою біля «Вставити». Дія лише рахує й повертає результат,
-/// а показує його завжди Holos, тож капсула виглядає однаково, хоч би скільки дій було.
-///
-/// Нова дія: клас із цим протоколом і рядок в `ActionCatalog.all`. Більше ніде дописувати не треба.
-/// Усе викликається з головного потоку; `finish` теж чекають на ньому.
+/// Дія над текстом у капсулі: пункт меню за стрілкою біля «Вставити». Дії належать плагінам (`Plugin.actions`).
+/// Дія лише рахує, а все, що видно, робить Holos на її прохання (`ActionHost`), тож капсула виглядає однаково,
+/// хоч би скільки дій було. Усе викликається з головного потоку, і до `ActionHost` звертатися теж із нього.
 protocol EditorAction: AnyObject {
     /// Стала назва — не змінювати
     static var id: String { get }
-    /// Працює, поки капсула відкрита. ⌘K та сполучення редагування (`ActionCatalog.reserved`) зайняті
+    /// Працює, поки капсула відкрита. `EditorShortcuts.reserved` зайняті
     var shortcut: Shortcut? { get }
+    /// Для налаштувань, після сполучення: «⌘S — …»
+    var help: String { get }
     /// Що дія може зробити з цим текстом просто зараз. Викликається після кожної паузи в наборі, тож має бути швидкою
     func offer(for input: ActionInput) -> ActionOffer
-    /// `items` — вибрані з `offer`; порожньо — усі. `finish` викликати рівно один раз, одразу або згодом.
-    /// Капсулу тим часом могли закрити: тоді результат ніхто не побачить
-    func run(_ input: ActionInput, items: [ActionItem], finish: @escaping (ActionResult) -> Void)
+    /// `items` — вибрані з `offer`; порожньо — усі. Наприкінці, одразу чи згодом, викликати `host.finish` або `host.fail`
+    func run(_ input: ActionInput, items: [ActionItem], host: ActionHost)
 }
 
 extension EditorAction {
@@ -26,12 +25,15 @@ extension EditorAction {
 struct ActionInput: Equatable {
     /// Увесь текст, як він у капсулі зараз
     let text: String
-    /// Виділене; nil — нічого не виділено
-    let selection: String?
+    /// Виділене, як у NSString; порожнє — лише курсор
+    let selectedRange: NSRange
     /// Текст до правки
     let original: String
     /// Мова диктування: код або «auto»
     let language: String
+
+    /// nil — нічого не виділено
+    var selection: String? { selectedRange.length > 0 ? (text as NSString).substring(with: selectedRange) : nil }
 }
 
 struct ActionOffer: Equatable {
@@ -57,62 +59,66 @@ struct ActionItem: Equatable {
     var title: String { lead + main }
 }
 
-enum ActionResult: Equatable {
-    /// Вдалося: «✓ …» під текстом. Капсула лишається відкритою
-    case message(String)
+/// Що Holos робить на прохання дії. Діє від запуску до `finish` чи `fail`; далі, а також коли капсулу вже
+/// закрито, виклики нічого не роблять і повертають false
+final class ActionHost {
+    private weak var editor: InlineEditor?
+    /// Текст, який дія бачила чи сама змінила: якщо він уже інший, його правив користувач
+    private var known: String
+    private var range: NSRange
+
+    init(editor: InlineEditor, input: ActionInput) {
+        self.editor = editor
+        known = input.text
+        range = input.selectedRange
+    }
+
+    /// Новий текст замість `range`; nil — замість виділеного, а якщо нічого не виділено, замість усього.
+    /// Скасовується через ⌘Z. Якщо текст тим часом правили, нічого не змінює й завершує дію
+    @discardableResult
+    func replace(_ range: NSRange? = nil, with new: String) -> Bool {
+        guard let editor = untouched() else { return false }
+        let whole = NSRange(location: 0, length: (known as NSString).length)
+        let target = range ?? (self.range.length > 0 ? self.range : whole)
+        guard target.upperBound <= whole.length, editor.replace(target, with: new) else { return false }
+        known = editor.text
+        self.range = NSRange(location: target.location, length: (new as NSString).length)
+        return true
+    }
+
+    /// Виділити частину тексту
+    @discardableResult
+    func select(_ range: NSRange) -> Bool {
+        guard let editor = untouched(), range.upperBound <= (known as NSString).length else { return false }
+        editor.select(range)
+        self.range = range
+        return true
+    }
+
+    /// Готово; `message` — «✓ …» під текстом. Капсула лишається відкритою
+    func finish(_ message: String? = nil) { end(message.map { .done($0) }) }
+
     /// Не вдалося, і чому
-    case failure(String)
-    /// Новий текст замість виділеного, а якщо нічого не виділяли — замість усього. Можна скасувати через ⌘Z
-    case replace(String)
-}
+    func fail(_ message: String) { end(.failed(message)) }
 
-enum ActionCatalog {
-    /// Порядок — як у меню
-    static func all(settings: Settings) -> [EditorAction] {
-        [
-            SaveReplacementsAction(existing: { settings.replacementRules }, save: { rules in
-                // Наприкінці: заміни діють згори вниз, а виправляли текст уже після всіх попередніх
-                settings.replacementRules += rules
-                Log.dictation.info("Збережено замін: \(rules.count)")
-            }),
-        ]
+    private func end(_ status: ActionStatus?) {
+        editor?.end(self, status)
+        editor = nil
     }
 
-    /// ⌘K — меню; решта — звичайна робота з текстом: A, C, V, X, Z, ⇧Z
-    static let menuShortcut = Shortcut(keyCode: 40, flags: .command)
-    static let reserved = [menuShortcut] + [0, 8, 9, 7, 6].map { Shortcut(keyCode: $0, flags: .command) }
+    private func untouched() -> InlineEditor? {
+        guard let editor, editor.isRunning(self) else { return nil }
+        guard editor.text == known else {
+            fail("Текст уже змінено")
+            return nil
+        }
+        return editor
+    }
+}
+
+enum EditorShortcuts {
+    static let menu = Shortcut(keyCode: 40, flags: .command)
+    /// Меню і звичайна робота з текстом: A, C, V, X, Z, ⇧Z
+    static let reserved = [menu] + [0, 8, 9, 7, 6].map { Shortcut(keyCode: $0, flags: .command) }
         + [Shortcut(keyCode: 6, flags: [.command, .shift])]
-}
-
-/// Запам'ятати виправлені слова в «Замінах»
-final class SaveReplacementsAction: EditorAction {
-    static let id = "save-replacements"
-    let shortcut: Shortcut? = Shortcut(keyCode: 1, flags: .command)
-    private let existing: () -> [ReplacementRule]
-    private let save: ([ReplacementRule]) -> Void
-
-    init(existing: @escaping () -> [ReplacementRule], save: @escaping ([ReplacementRule]) -> Void) {
-        self.existing = existing
-        self.save = save
-    }
-
-    func offer(for input: ActionInput) -> ActionOffer {
-        let rules = rules(for: input)
-        return ActionOffer(title: rules.count == 1 ? "Зберегти заміну" : "Зберегти заміни", isEnabled: !rules.isEmpty,
-                           items: rules.map(Self.item), purpose: "зберегти")
-    }
-
-    func run(_ input: ActionInput, items: [ActionItem], finish: @escaping (ActionResult) -> Void) {
-        let chosen = Set(items.map(\.id))
-        save(rules(for: input).filter { chosen.isEmpty || chosen.contains(Self.item($0).id) })
-        finish(.message("Збережено"))
-    }
-
-    private func rules(for input: ActionInput) -> [ReplacementRule] {
-        ReplacementSuggestions.make(from: input.original, to: input.text, existing: existing())
-    }
-
-    private static func item(_ rule: ReplacementRule) -> ActionItem {
-        ActionItem(id: rule.from + "\n" + rule.to, lead: rule.from + " → ", main: rule.to, spoken: "\(rule.from) на \(rule.to)")
-    }
 }

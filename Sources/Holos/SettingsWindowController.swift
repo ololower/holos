@@ -4,37 +4,34 @@ import SwiftUI
 /// Вікно налаштувань у стилі Системних параметрів: розділи в бічній панелі, вміст прокручується праворуч.
 /// Розмір вікна не залежить від розділу
 final class SettingsWindowController: NSWindowController {
-    enum Tab: Int, CaseIterable, Identifiable {
-        case general, microphone, recognition, replacements
+    enum Tab: Hashable, Identifiable {
+        case general, microphone, recognition, plugins
+        /// Розділ увімкненого плагіна, за його id
+        case plugin(String)
+
+        static let builtIn: [Tab] = [.general, .microphone, .recognition, .plugins]
+
+        /// Розділи плагінів, які зараз увімкнено
+        static func added(by plugins: PluginManager) -> [Tab] {
+            plugins.active.filter { $0.settings != nil }.map { .plugin($0.info.id) }
+        }
 
         var id: Self { self }
 
-        var title: String {
+        private var look: (title: String, symbol: String, color: Color) {
             switch self {
-            case .general: "Загальні"
-            case .microphone: "Мікрофон"
-            case .recognition: "Розпізнавання"
-            case .replacements: "Заміни"
+            case .general: ("Загальні", "gearshape.fill", .gray)
+            case .microphone: ("Мікрофон", "mic.fill", .red)
+            case .recognition: ("Розпізнавання", "waveform", .indigo)
+            case .plugins: ("Плагіни", "puzzlepiece.extension.fill", .teal)
+            case .plugin(let id):
+                PluginManager.shared.infos.first { $0.id == id }.map { ($0.name, $0.symbol, $0.color) } ?? ("", "", .gray)
             }
         }
 
-        var symbol: String {
-            switch self {
-            case .general: "gearshape.fill"
-            case .microphone: "mic.fill"
-            case .recognition: "waveform"
-            case .replacements: "character.cursor.ibeam"
-            }
-        }
-
-        var color: Color {
-            switch self {
-            case .general: .gray
-            case .microphone: .red
-            case .recognition: .indigo
-            case .replacements: .blue
-            }
-        }
+        var title: String { look.title }
+        var symbol: String { look.symbol }
+        var color: Color { look.color }
     }
 
     private let selection = SettingsSelection()
@@ -102,22 +99,29 @@ private final class SettingsSelection: ObservableObject {
 
 private struct SettingsSidebar: View {
     @ObservedObject var selection: SettingsSelection
+    @ObservedObject private var plugins = PluginManager.shared
 
     var body: some View {
         // Optional: клік повз рядки знімав би вибір, а розділ має бути вибраний завжди
         List(selection: Binding<SettingsWindowController.Tab?>(get: { selection.tab }, set: { if let tab = $0 { selection.tab = tab } })) {
-            ForEach(SettingsWindowController.Tab.allCases) { tab in
-                Label { Text(tab.title).fontWeight(.regular) } icon: { SidebarIcon(symbol: tab.symbol, color: tab.color) }
-                    .tag(tab)
-            }
+            rows(SettingsWindowController.Tab.builtIn)
+            // Під «Плагінами» — те, що додали ввімкнені
+            Section { rows(SettingsWindowController.Tab.added(by: plugins)) }
         }
         .listStyle(.sidebar)
         .environment(\.defaultMinListRowHeight, 32)
     }
+
+    private func rows(_ tabs: [SettingsWindowController.Tab]) -> some View {
+        ForEach(tabs) { tab in
+            Label { Text(tab.title).fontWeight(.regular) } icon: { SidebarIcon(symbol: tab.symbol, color: tab.color) }
+                .tag(tab)
+        }
+    }
 }
 
 /// Білий значок на кольоровій плитці, як у Системних параметрах
-private struct SidebarIcon: View {
+struct SidebarIcon: View {
     let symbol: String
     let color: Color
 
@@ -132,6 +136,7 @@ private struct SidebarIcon: View {
 
 private struct SettingsContent: View {
     @ObservedObject var selection: SettingsSelection
+    @ObservedObject private var plugins = PluginManager.shared
 
     var body: some View {
         Group {
@@ -139,7 +144,8 @@ private struct SettingsContent: View {
             case .general: GeneralPane()
             case .microphone: MicrophonePane()
             case .recognition: RecognitionPane()
-            case .replacements: ReplacementsPane()
+            case .plugins: PluginsPane()
+            case .plugin(let id): plugins.plugin(id)?.settings
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
