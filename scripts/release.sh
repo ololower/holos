@@ -29,6 +29,12 @@ TAG="v$VERSION"
 [[ "$(Vendor/sparkle-bin/generate_keys --account "$KEY_ACCOUNT" -p 2>/dev/null)" == "$(/usr/libexec/PlistBuddy -c "Print :SUPublicEDKey" Resources/Info.plist)" ]] \
     || fail "Ключ Sparkle «${KEY_ACCOUNT}» не збігається з SUPublicEDKey в Info.plist"
 if [[ -z "$DRY_RUN" ]]; then
+    # Акаунт власника репозиторію, навіть якщо в gh зараз активний інший. Активний не змінюється
+    OWNER="${REPO%%/*}"
+    GH_TOKEN=$(gh auth token -h github.com --user "$OWNER" 2>/dev/null) && [[ -n "$GH_TOKEN" ]] \
+        || fail "gh не знає акаунта «${OWNER}»: увійдіть через gh auth login -h github.com -p ssh --skip-ssh-key -w"
+    export GH_TOKEN
+    [[ "$(gh api "repos/$REPO" --jq .permissions.push)" == true ]] || fail "Акаунт «${OWNER}» не може створювати релізи в $REPO"
     git fetch --quiet --tags origin
     [[ -z "$(git status --porcelain)" ]] || fail "Є незакомічені зміни"
     [[ "$(git rev-parse HEAD)" == "$(git rev-parse origin/main)" ]] || fail "Випускаємо лише те, що вже в origin/main"
