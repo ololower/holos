@@ -83,7 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         hotkey.onStart = { [weak self] in self?.startRecording() }
         hotkey.onFinish = { [weak self] in self?.finishRecording() }
         hotkey.onCancel = { [weak self] in self?.cancelRecording() }
-        hotkey.onOptionChange = { [weak self] in self?.updateEditHint() }
+        hotkey.onOptionChange = { [weak self] in self?.updateArmed() }
         hotkey.onHandsFree = { [weak self] in self?.enterHandsFree() }
         hotkey.onEditLast = { [weak self] in self?.editLastDictation() }
         hotkey.start()
@@ -246,7 +246,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         recordingStartedAt = Date()
         phase = .recording
         startPreview()
-        updateEditHint()
+        updateArmed()
         overlay.show(.recording)
         playSound("Tink")
         maxDurationTimer = Timer.scheduledTimer(withTimeInterval: maximumDuration, repeats: false) { [weak self] _ in
@@ -262,22 +262,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return hotkey.optionHeld || NSEvent.modifierFlags.rawValue & optionBits != 0
     }
 
-    /// Поки тримають ⌥, капсула каже, що після запису відкриється правка
-    private func updateEditHint() {
+    /// Поки тримають ⌥, капсула показує, що після запису відкриється правка
+    private func updateArmed() {
         guard phase == .recording else { return }
-        // Без утримання руки вільні, і ⌥ може бути частиною звичайного сполучення — підказка не має блимати
+        // Без утримання руки вільні, і ⌥ може бути частиною звичайного сполучення — капсула не має блимати
         DispatchQueue.main.asyncAfter(deadline: .now() + (handsFree && hotkey.optionHeld ? 0.3 : 0)) { [weak self] in
             guard let self, self.phase == .recording else { return }
-            let key = self.settings.triggerKey.shortTitle
-            let text = self.handsFree ? "Натисніть \(key), щоб поправити" : "Відпустіть \(key), щоб поправити"
-            self.overlay.model.showEditHint(self.editKeyHeld ? text : nil)
+            self.overlay.model.arm(self.editKeyHeld)
         }
     }
 
     private func enterHandsFree() {
         guard phase == .recording else { return }
         handsFree = true
-        updateEditHint()
         overlay.show(.handsFree)
         updateStatusItem()
     }
@@ -306,7 +303,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         lastError = message
         phase = .idle
         // У капсулі режиму тексту видно й причину, а не лише хрестик
-        overlay.model.showEditHint(nil)
         if overlay.model.liveMode { overlay.model.setLiveText(message, final: true) }
         overlay.show(.failed)
         overlay.hide(after: overlay.model.liveMode ? 2.2 : 1.5)
@@ -318,7 +314,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         maxDurationTimer?.invalidate()
         stopPreview()
         editRequested = editKeyHeld
-        if !editRequested { overlay.model.showEditHint(nil) }
+        overlay.model.arm(editRequested)
         Log.dictation.info("Завершення запису, ⌥ для редагування: \(self.editRequested, privacy: .public)")
         let duration = Date().timeIntervalSince(recordingStartedAt)
         // Поки дописується хвіст і сесія віддає семпли, нового запису не починаємо
@@ -349,13 +345,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         playSound("Pop")
         overlay.show(.transcribing)
-        if editRequested {
-            // Зазвичай правка відкривається раніше; повільній моделі — слово, що вже недовго
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-                guard let self, self.phase == .transcribing, self.editRequested else { return }
-                self.overlay.model.showEditHint("Відкриваю правку…")
-            }
-        }
 
         let language = settings.language
         let replacements = settings.replacements

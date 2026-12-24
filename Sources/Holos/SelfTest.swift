@@ -665,13 +665,12 @@ enum SelfTest {
         NSApp.finishLaunching()
         let overlay = OverlayController()
         let model = overlay.model
-        let hint = "Відпустіть fn, щоб поправити"
         let text = "Треба перевірити оплату через Stripe і потім написати коротку інструкцію для всієї команди"
         var steps: [(TimeInterval, () -> Void)] = [
             (0.2, { model.beginRecording(liveMode: live); overlay.show(.recording) }),
-            (2.2, { model.showEditHint(hint) }),
-            (3.2, { model.showEditHint(nil) }),
-            (5.2, { model.showEditHint(hint) }),
+            (2.2, { model.arm(true) }),
+            (3.2, { model.arm(false) }),
+            (5.2, { model.arm(true) }),
             (6.2, { overlay.show(.transcribing) }),
             (6.7, { overlay.edit(text) { _ in } }),
             (8.7, { model.editor?.onInsert?(); overlay.show(.done); overlay.hide(after: 0.3) }),
@@ -715,6 +714,7 @@ enum SelfTest {
             ("Запис — говорите", [.recording], -10, 0.08, 0.02),
             ("Запис — інший момент", [.recording], -10, 0.08, 0.09),
             ("Запис без утримання", [.recording, .handsFree], -10, 0.08, 0.02),
+            ("Запис — після нього правка", [.recording], -10, 0.08, 0.02),
             ("Перехід у розпізнавання", [.recording, .transcribing], 0, 0.08, 0.17),
             ("Розпізнавання", [.recording, .transcribing], -10, nil, 0.3),
             ("Розпізнавання +0,25 с", [.recording, .transcribing], -10, nil, 0.55),
@@ -724,6 +724,7 @@ enum SelfTest {
         let rows = frames.map { label, phases, changedAt, rms, time -> (String, OverlayModel, TimeInterval) in
             let model = OverlayModel()
             phases.forEach { model.set($0, at: changedAt) }
+            if label.contains("правка") { model.arm(true, at: -10) }
             if let rms { model.push(rms: rms, at: 0) }
             return (label, model, time)
         }
@@ -751,7 +752,7 @@ enum SelfTest {
             phases.forEach { model.set($0, at: -10) }
             model.push(rms: 0.06, at: time)
             drafts.forEach { model.setLiveText($0.0, final: true, at: $0.1) }
-            if label.contains("правка") { model.showEditHint("Відпустіть правий ⌥, щоб поправити", at: 0) }
+            if label.contains("правка") { model.arm(true, at: 0) }
             return (label, model, time)
         }
         let sheet = VStack(alignment: .leading, spacing: 14) {

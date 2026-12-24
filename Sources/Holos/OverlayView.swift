@@ -32,10 +32,8 @@ final class OverlayModel: ObservableObject {
     /// Ширина капсули: починає як пігулка й росте разом із текстом; назад під час запису не стискається
     private(set) var cardWidth = Eased(Double(OverlayPill.width))
     private var textWidth = 0.0
-    /// ⌥ натиснуто під час запису: після нього відкриється правка. Рядок із цією підказкою стоїть там, де потім
-    /// з'являться кнопки, тож одне переходить в інше на місці
-    @Published private(set) var editHint: String?
-    private(set) var hintShown = Eased()
+    /// ⌥ натиснуто під час запису: після нього відкриється правка. Точка стає олівцем, а контур — блакитним
+    private(set) var armed = Eased()
     /// 0 — розмір пігулки, 1 — капсули: коли текст під час диктування вимкнено, пігулка розгортається
     private(set) var expansion = Eased(1)
     /// Під час редагування все вже стоїть на місцях — перемальовувати 60 разів на секунду нічого
@@ -55,9 +53,7 @@ final class OverlayModel: ObservableObject {
             if !liveMode {
                 liveHeight = Eased(Double(LiveTextCard.lineHeight))
                 expansion = Eased(0)
-                cardWidth = Eased(Double(OverlayPill.width(of: self, at: time)))
-                // У пігулці був лише олівець, без напису
-                editHint = nil
+                cardWidth = Eased(Double(OverlayPill.width))
                 expansion.move(to: 1, at: time)
             }
             liveHeight.move(to: Double(editor.height), at: time)
@@ -82,20 +78,32 @@ final class OverlayModel: ObservableObject {
         wake()
     }
 
-    /// Підказка «після запису відкриється правка»; nil — ⌥ відпустили
-    func showEditHint(_ text: String?, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
+    /// Після запису відкриється правка (тримають ⌥)
+    func arm(_ on: Bool, at time: TimeInterval = Date.timeIntervalSinceReferenceDate) {
         guard editor == nil else { return }
-        if let text { editHint = text }
-        hintShown.move(to: text == nil ? 0 : 1, at: time)
-        // Пігулка лише розсувається, щоб умістити олівець
-        guard liveMode else { return }
-        actionsHeight.move(to: text == nil ? 0 : Double(LiveTextCard.actionsHeight), at: time)
-        fitWidth(at: time)
+        armed.move(to: on ? 1 : 0, at: time)
+    }
+
+    /// 0…1: наскільки капсула вже «на правку». Правка починається з того самого вигляду, тож нічого не блимає
+    func editing(at time: TimeInterval) -> Double {
+        func value(_ phase: OverlayPhase) -> Double {
+            switch phase {
+            case .editing: return 1
+            case .recording, .handsFree, .transcribing: return min(1, max(0, armed.value(at: time)))
+            case .hidden, .done, .failed: return 0
+            }
+        }
+        return blend(value, at: time)
+    }
+
+    /// Значення, що плавно переходить між попередньою й поточною фазою
+    func blend(_ value: (OverlayPhase) -> Double, at time: TimeInterval) -> Double {
+        let from = value(previousPhase), to = value(phase)
+        return from + (to - from) * smoothstep((time - phaseChangedAt) / Motion.duration)
     }
 
     private func fitWidth(at time: TimeInterval) {
-        let hint = hintShown.target > 0 ? editHint.map(LiveTextCard.width(ofHint:)) ?? 0 : 0
-        cardWidth.move(to: min(Double(LiveTextCard.maxWidth), max(Double(OverlayPill.width), textWidth + Double(LiveTextCard.chrome), hint)), at: time)
+        cardWidth.move(to: min(Double(LiveTextCard.maxWidth), max(Double(OverlayPill.width), textWidth + Double(LiveTextCard.chrome))), at: time)
     }
 
     /// Капсула сховалася
@@ -135,8 +143,7 @@ final class OverlayModel: ObservableObject {
         actionsHeight = Eased()
         expansion = Eased(1)
         cardWidth = Eased(Double(OverlayPill.width))
-        hintShown = Eased()
-        editHint = nil
+        armed = Eased()
         self.liveMode = liveMode
     }
 
@@ -476,13 +483,6 @@ struct LiveTextCard: View {
     /// Усе, що в ширині капсули не текст
     static var chrome: CGFloat { leading + indicatorSize + gap + trailing }
     static var textWidth: CGFloat { maxWidth - chrome }
-    private static let hintFont = NSFont.systemFont(ofSize: 12)
-
-    /// Ширина капсули, у яку вміщається підказка про правку: олівець і напис під текстом
-    static func width(ofHint text: String) -> Double {
-        ceil(NSAttributedString(string: text, attributes: [.font: hintFont]).size().width) + Double(chrome) + 20
-    }
-
     /// Ширина тексту одним рядком
     static func width(of text: String) -> Double {
         NSAttributedString(string: text, attributes: [.font: font]).size().width
@@ -535,30 +535,13 @@ struct LiveTextCard: View {
                 }
             }
         }
-            if actions > 0.01 {
-                ZStack(alignment: .bottomLeading) {
-                    if let hint = model.editHint, reveal < 1 {
-                        HStack(spacing: 6) {
-                            Image(systemName: "pencil").font(.system(size: 11, weight: .medium)).foregroundStyle(RGB.palette(0).color)
-                                .frame(width: 14)
-                            Text(hint).font(Font(Self.hintFont)).foregroundStyle(Color.white.opacity(0.6))
-                        }
-                        .fixedSize()
-                        .frame(height: 24)
-                        .padding(.leading, Self.indicatorSize + Self.gap)
-                        .opacity(min(1, max(0, model.hintShown.value(at: time))) * (1 - reveal))
-                    }
-                    if let editor = model.editor {
-                        // Від кнопки до правого краю стільки ж, як до нижнього
-                        EditorActions(editor: editor)
-                            .frame(width: Self.maxWidth - Self.leading - Self.vertical)
-                            .opacity(reveal)
-                    }
-                }
-                .frame(width: Self.maxWidth - Self.leading - Self.vertical, height: Self.actionsHeight, alignment: .bottomLeading)
-                .frame(height: max(0, actions), alignment: .top)
-                .clipped()
-                .opacity(min(1, Double(actions / Self.actionsHeight)))
+            if let editor = model.editor {
+                // Від кнопки до правого краю стільки ж, як до нижнього
+                EditorActions(editor: editor)
+                    .frame(width: Self.maxWidth - Self.leading - Self.vertical, height: Self.actionsHeight, alignment: .bottom)
+                    .frame(height: max(0, actions), alignment: .top)
+                    .clipped()
+                    .opacity(reveal * min(1, Double(actions / Self.actionsHeight)))
             }
         }
         .padding(.leading, Self.leading)
@@ -584,8 +567,9 @@ struct LiveTextCard: View {
                 AngularGradient(colors: [RGB.palette(0).color, RGB.palette(1.0 / 3).color, RGB.palette(2.0 / 3).color, RGB.palette(0).color],
                                 center: .center, angle: .degrees(time * 90)),
                 lineWidth: 1)
-            .opacity(0.45 * phaseValue { $0 == .transcribing ? 1 : 0 })
+            .opacity(0.45 * phaseValue { $0 == .transcribing ? 1 : 0 } * (1 - model.editing(at: time)))
         )
+        .overlay(EditLight(model: model, time: time, cornerRadius: 19, bottom: 19 + max(0, actions)))
         .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
     }
 
@@ -608,9 +592,7 @@ struct LiveTextCard: View {
 
     /// Значення, що плавно переходить між попередньою й поточною фазою, як анімація пігулки
     private func phaseValue(_ value: (OverlayPhase) -> Double) -> Double {
-        let blend = smoothstep((time - model.phaseChangedAt) / Motion.duration)
-        let from = value(model.previousPhase), to = value(model.phase)
-        return from + (to - from) * blend
+        model.blend(value, at: time)
     }
 
     private func draw(_ context: GraphicsContext, size: CGSize, scroll: CGFloat) {
@@ -685,8 +667,6 @@ struct OverlayPill: View {
     private static let height: CGFloat = 20
     private static let indicatorSize: CGFloat = 14
     private static let gap: CGFloat = 10
-    /// Місце для олівця: після запису відкриється правка
-    private static let pencilWidth: CGFloat = 22
 
     private static var barsWidth: CGFloat {
         CGFloat(barCount) * barWidth + CGFloat(barCount - 1) * barSpacing
@@ -694,11 +674,6 @@ struct OverlayPill: View {
 
     /// Ширина всієї пігулки
     static var width: CGFloat { indicatorSize + gap + barsWidth + 28 }
-
-    /// Ширина разом з олівцем, поки тримають ⌥
-    static func width(of model: OverlayModel, at time: TimeInterval) -> CGFloat {
-        width + pencilWidth * CGFloat(max(0, model.hintShown.value(at: time)))
-    }
 
     /// Самі смужки, на своєму місці, але без пігулки й індикатора
     var bars: some View {
@@ -710,18 +685,12 @@ struct OverlayPill: View {
         Canvas { context, _ in draw(context) }
             .frame(width: Self.indicatorSize + Self.gap + Self.barsWidth, height: Self.height)
             .padding(.horizontal, 14)
-            .frame(width: Self.width(of: model, at: time), height: 36, alignment: .leading)
-            .overlay(alignment: .trailing) {
-                let shown = min(1, max(0, model.hintShown.value(at: time)))
-                if shown > 0.01 {
-                    Image(systemName: "pencil").font(.system(size: 12, weight: .medium)).foregroundStyle(RGB.palette(0).color)
-                        .padding(.trailing, 13).opacity(shown)
-                }
-            }
+            .frame(height: 36)
             .background(
                 Capsule().fill(LinearGradient(colors: [Color(white: 0.17), Color(white: 0.07)], startPoint: .top, endPoint: .bottom))
             )
             .overlay(Capsule().strokeBorder(Color.white.opacity(0.13), lineWidth: 0.5))
+            .overlay(EditLight(model: model, time: time, cornerRadius: 18, bottom: 18))
             .shadow(color: .black.opacity(0.24), radius: 10, y: 4)
     }
 
@@ -784,11 +753,35 @@ struct OverlayPill: View {
         let progress = min(1, max(0, (time - model.phaseChangedAt) / Motion.duration))
         let blend = progress * progress * (3 - 2 * progress)
         let level = model.level(at: time)
+        let editing = model.editing(at: time)
         for (phase, alpha) in [(model.previousPhase, 1 - blend), (model.phase, blend)] where alpha > 0.01 {
+            // Точка стискається, а з неї виростає олівець
+            let rest = phase == .done || phase == .failed ? 1 : 1 - editing
+            guard rest > 0.01 else { continue }
             var layer = context
-            layer.opacity = alpha
-            drawIndicator(phase, level: level, time: time, center: center, in: layer)
+            layer.opacity = alpha * rest
+            layer.translateBy(x: center.x, y: center.y)
+            layer.scaleBy(x: 0.4 + 0.6 * rest, y: 0.4 + 0.6 * rest)
+            drawIndicator(phase, level: level, time: time, center: .zero, in: layer)
         }
+        guard editing > 0.01 else { return }
+        var layer = context
+        layer.opacity = editing
+        layer.translateBy(x: center.x, y: center.y)
+        // Запис триває: олівець дихає від голосу так само, як точка
+        let recording = model.blend({ $0 == .recording || $0 == .handsFree ? 1 : 0 }, at: time)
+        if recording > 0.01 {
+            // Не ширше за поле індикатора, тому голос видно ще й з яскравості
+            let halo = 5.8 + 1.2 * level
+            layer.fill(Path(ellipseIn: CGRect(x: -halo, y: -halo, width: halo * 2, height: halo * 2)),
+                       with: .color(EditLight.color.opacity((0.14 + 0.26 * level) * recording)))
+        }
+        // Розпізнавання: олівець ледь похитується, ніби пише
+        let writing = model.blend({ $0 == .transcribing ? 1 : 0 }, at: time)
+        layer.rotate(by: .degrees(-50 * (1 - editing) + 7 * sin(time * 9) * writing))
+        let scale = 0.35 + 0.65 * editing + 0.08 * level * recording
+        layer.scaleBy(x: scale, y: scale)
+        Pencil.draw(in: layer)
     }
 
     private static func drawIndicator(_ phase: OverlayPhase, level: Double, time: TimeInterval, center: CGPoint, in context: GraphicsContext) {
@@ -815,10 +808,7 @@ struct OverlayPill: View {
             arc.addArc(center: center, radius: 5.5, startAngle: start, endAngle: start + .degrees(250), clockwise: false)
             context.stroke(arc, with: .color(RGB.palette(-time * 0.45).color), style: StrokeStyle(lineWidth: 2, lineCap: .round))
         case .editing:
-            // Олівець: текст можна правити
-            var pencil = context.resolve(Image(systemName: "pencil"))
-            pencil.shading = .color(RGB.palette(0).color)
-            context.draw(pencil, in: CGRect(x: center.x - 6, y: center.y - 6, width: 12, height: 12))
+            break // Олівець малює drawIndicators: він з'являється ще під час запису
         case .done:
             var check = Path()
             check.move(to: CGPoint(x: center.x - 4, y: center.y + 0.2))
@@ -837,6 +827,84 @@ struct OverlayPill: View {
     }
 
     private func mix(_ a: Double, _ b: Double, _ t: Double) -> Double { a + (b - a) * t }
+}
+
+/// Олівець вістрям униз ліворуч, із центром у нулі: гумка, корпус із гранню, світле дерево й грифель.
+/// Свій, а не SF Symbol: той у такому розмірі — просто риска
+enum Pencil {
+    private static let length: CGFloat = 15
+    private static let width: CGFloat = 4.8
+
+    static func draw(in context: GraphicsContext) {
+        var layer = context
+        // Малюємо вздовж осі x, вістря ліворуч
+        layer.rotate(by: .degrees(-45))
+        let left = -length / 2, half = width / 2
+        let wood = left + 4.4, eraser = length / 2 - 2.6
+        func rect(_ from: CGFloat, _ to: CGFloat, _ top: CGFloat = -half, _ bottom: CGFloat = half) -> CGRect {
+            CGRect(x: from, y: top, width: to - from, height: bottom - top)
+        }
+
+        var tip = Path()
+        tip.move(to: CGPoint(x: wood, y: -half))
+        tip.addLine(to: CGPoint(x: left + 0.7, y: -0.45))
+        tip.addQuadCurve(to: CGPoint(x: left + 0.7, y: 0.45), control: CGPoint(x: left, y: 0))
+        tip.addLine(to: CGPoint(x: wood, y: half))
+        tip.closeSubpath()
+        layer.fill(tip, with: .color(RGB(0.93, 0.97, 1).color))
+        var lead = layer
+        lead.clip(to: Path(rect(left, left + 1.9)))
+        lead.fill(tip, with: .color(RGB(0.35, 0.78, 1).color))
+
+        let body = Path(rect(wood, eraser - 0.8))
+        layer.fill(body, with: .linearGradient(Gradient(colors: [RGB(0.55, 0.87, 1).color, RGB(0.22, 0.6, 0.98).color]),
+                                               startPoint: CGPoint(x: 0, y: -half), endPoint: CGPoint(x: 0, y: half)))
+        // Грань корпусу
+        layer.fill(Path(rect(wood, eraser - 0.8, -half + 1.1, -half + 1.9)), with: .color(.white.opacity(0.35)))
+
+        let end = Path(roundedRect: rect(eraser, length / 2), cornerRadii: .init(topLeading: 0.3, bottomLeading: 0.3, bottomTrailing: 1.5, topTrailing: 1.5))
+        layer.fill(end, with: .color(RGB(0.78, 0.72, 1).color))
+    }
+}
+
+/// Блакитне світло по контуру: розходиться від олівця, поки тримають ⌥, стікає назад, якщо відпустили,
+/// і тихішає, коли правка вже відкрита
+private struct EditLight: View {
+    let model: OverlayModel
+    let time: TimeInterval
+    let cornerRadius: CGFloat
+    /// Від низу капсули до середини індикатора
+    let bottom: CGFloat
+
+    static let color = RGB(0.35, 0.78, 1).color
+    private static let margin: CGFloat = 20
+
+    var body: some View {
+        let amount = model.editing(at: time)
+        if amount > 0.005 {
+            let strength = model.blend({ $0 == .editing ? 0.5 : $0 == .transcribing ? 0.8 + 0.2 * sin(time * 5) : 1 }, at: time)
+            // Полотно ширше за капсулу: світло виходить і назовні
+            Canvas { context, size in
+                let card = CGRect(origin: .zero, size: size).insetBy(dx: Self.margin, dy: Self.margin)
+                let reach = CGFloat(amount) * (card.width + 60)
+                let light = GraphicsContext.Shading.radialGradient(
+                    Gradient(colors: [Self.color, Self.color.opacity(0)]), center: CGPoint(x: card.minX + 21, y: card.maxY - bottom),
+                    startRadius: max(0, reach - 60), endRadius: max(1, reach))
+                func outline(_ inset: CGFloat) -> Path {
+                    Path(roundedRect: card.insetBy(dx: inset, dy: inset), cornerRadius: cornerRadius - inset, style: .continuous)
+                }
+                var glow = context
+                glow.opacity = 0.55 * strength
+                glow.addFilter(.blur(radius: 5))
+                glow.stroke(outline(0), with: light, lineWidth: 3)
+                var line = context
+                line.opacity = 0.9 * strength
+                line.stroke(outline(0.6), with: light, lineWidth: 1.2)
+            }
+            .padding(-Self.margin)
+            .allowsHitTesting(false)
+        }
+    }
 }
 
 struct RGB {
