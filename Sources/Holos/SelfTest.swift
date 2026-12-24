@@ -632,6 +632,14 @@ enum SelfTest {
                         .map { NSApp.postEvent($0, atStart: false) }
                 }
                 wait(1)
+                let clicked = opened
+                // ⌘K відкриває те саме меню на тому самому місці; «л» — та сама клавіша в українській розкладці
+                opened = nil
+                key(window, 40, "л", .command)
+                wait(0.3)
+                check("\(name): ⌘K відкриває те саме меню", opened != nil && opened == clicked)
+                check("\(name): ⌘K не змінює тексту", editor.text == right)
+                opened = clicked
                 NotificationCenter.default.removeObserver(observer)
                 print("меню:", opened.map { "\($0)" } ?? "немає", "панель:", window.frame, "екран:", window.screen?.visibleFrame ?? .zero)
                 check("\(name): стрілка відкриває меню", opened.map { menu in

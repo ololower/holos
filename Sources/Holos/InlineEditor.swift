@@ -2,12 +2,14 @@ import AppKit
 import SwiftUI
 
 /// Редагований текст просто в капсулі: той самий шрифт, ширина й висота рядка, що й у тексту під час
-/// диктування (LiveTextCard). ↵ — вставити, ⌘S — зберегти заміни, ⌥↵ чи ⇧↵ — новий рядок, esc — скасувати.
+/// диктування (LiveTextCard). ↵ — вставити, ⌘S — зберегти заміни, ⌘K — меню дій, ⌥↵ чи ⇧↵ — новий рядок, esc — скасувати.
 final class InlineEditor: NSObject, NSTextViewDelegate, ObservableObject {
     let scrollView = NSScrollView()
     private let textView: EditorTextView
     var onInsert: (() -> Void)? { didSet { textView.onInsert = onInsert } }
     var onCancel: (() -> Void)? { didSet { textView.onCancel = onCancel } }
+    /// Меню за стрілкою біля «Вставити»; відкривається й з клавіатури
+    let menu = MenuAnchor()
     /// Зберегти заміни; правка триває
     var onSave: (([ReplacementRule]) -> Void)?
     /// Заміни, які можна зберегти з цієї правки
@@ -65,6 +67,7 @@ final class InlineEditor: NSObject, NSTextViewDelegate, ObservableObject {
         textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         textView.delegate = self
         textView.onSave = { [weak self] in self?.save() }
+        textView.onMenu = { [weak self] in self.map { $0.menu.showMenu(for: $0) } }
         textView.setAccessibilityLabel("Текст диктування")
 
         scrollView.drawsBackground = false
@@ -140,6 +143,7 @@ private final class EditorTextView: NSTextView {
     var onInsert: (() -> Void)?
     var onCancel: (() -> Void)?
     var onSave: (() -> Void)?
+    var onMenu: (() -> Void)?
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
@@ -150,9 +154,10 @@ private final class EditorTextView: NSTextView {
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        // За кодом клавіші: в українській розкладці на ній «і»
-        if isEditable, event.keyCode == 1, event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command {
-            if !event.isARepeat { onSave?() }
+        // За кодом клавіші: в українській розкладці на S — «і», на K — «л»
+        if isEditable, event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
+           let action = [1: onSave, 40: onMenu][event.keyCode] {
+            if !event.isARepeat { action?() }
             return true
         }
         return super.performKeyEquivalent(with: event)
@@ -248,27 +253,26 @@ struct EditorActions: View {
         let editor: InlineEditor
         @State private var hovered = false
         @State private var menuHovered = false
-        @State private var anchor = MenuAnchor()
 
         var body: some View {
             HStack(spacing: 0) {
                 Button { editor.onInsert?() } label: {
-                    HStack(spacing: 6) {
+                    HStack(spacing: 7) {
                         Text("Вставити").font(.system(size: 12, weight: .medium)).foregroundStyle(Color.white.opacity(0.95))
-                        Text("↵").font(.system(size: 11, weight: .medium)).foregroundStyle(Color.white.opacity(0.45))
+                        icon(ReturnIcon(), width: 10, height: 8, opacity: hovered ? 0.8 : 0.55)
                     }
                     .padding(.leading, 12)
-                    .padding(.trailing, 9)
+                    .padding(.trailing, 10)
                     .frame(height: 24)
                     .background(Color.white.opacity(hovered ? 0.09 : 0))
                     .contentShape(.rect)
                 }
                 .onHover { hovered = $0 }
-                Rectangle().fill(Color.white.opacity(0.14)).frame(width: 1, height: 14)
-                Button { anchor.showMenu(for: editor) } label: {
-                    Image(systemName: "chevron.up").font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.7))
-                        .frame(width: 25, height: 24)
+                Rectangle().fill(Color.white.opacity(0.12)).frame(width: 1, height: 12)
+                Button { editor.menu.showMenu(for: editor) } label: {
+                    icon(ChevronIcon(), width: 8, height: 4, opacity: menuHovered ? 0.8 : 0.55)
+                        .padding(.trailing, 2)
+                        .frame(width: 28, height: 24)
                         .background(Color.white.opacity(menuHovered ? 0.09 : 0))
                         .contentShape(.rect)
                 }
@@ -279,8 +283,42 @@ struct EditorActions: View {
             .focusable(false)
             .fixedSize()
             .background(Color.white.opacity(0.14))
-            .background(MenuAnchorView(anchor: anchor))
+            .background(MenuAnchorView(anchor: editor.menu))
             .clipShape(Capsule())
+            .animation(.easeOut(duration: 0.15), value: hovered)
+            .animation(.easeOut(duration: 0.15), value: menuHovered)
+        }
+
+        /// Обидва значки — однією лінією, тож виглядають парою
+        private func icon(_ shape: some Shape, width: CGFloat, height: CGFloat, opacity: Double) -> some View {
+            shape.stroke(Color.white.opacity(opacity), style: StrokeStyle(lineWidth: 1.4, lineCap: .round, lineJoin: .round))
+                .frame(width: width, height: height)
+        }
+    }
+
+    /// ↵: згори вниз, із заокругленим кутом, і вліво до стрілки
+    private struct ReturnIcon: Shape {
+        func path(in rect: CGRect) -> Path {
+            let y = rect.maxY - 3, head: CGFloat = 3
+            var path = Path()
+            path.move(to: CGPoint(x: rect.maxX, y: rect.minY))
+            path.addArc(tangent1End: CGPoint(x: rect.maxX, y: y), tangent2End: CGPoint(x: rect.minX, y: y), radius: 2.5)
+            path.addLine(to: CGPoint(x: rect.minX, y: y))
+            path.move(to: CGPoint(x: rect.minX + head, y: y - head))
+            path.addLine(to: CGPoint(x: rect.minX, y: y))
+            path.addLine(to: CGPoint(x: rect.minX + head, y: y + head))
+            return path
+        }
+    }
+
+    /// Угору — туди ж, куди розкривається меню
+    private struct ChevronIcon: Shape {
+        func path(in rect: CGRect) -> Path {
+            var path = Path()
+            path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+            path.addLine(to: CGPoint(x: rect.midX, y: rect.minY))
+            path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+            return path
         }
     }
 }
